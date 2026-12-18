@@ -6,6 +6,7 @@
 #include "ddsurface.h"
 #include "d3d9shader.h"
 #include "render_d3d9.h"
+#include "hud.h"
 #include "utils.h"
 #include "wndproc.h"
 #include "blt.h"
@@ -268,6 +269,14 @@ BOOL d3d9_release_resources()
         g_d3d9.vertex_buf = NULL;
     }
 
+    if (g_d3d9.hud_vertex_buf)
+    {
+        IDirect3DVertexBuffer9_Release(g_d3d9.hud_vertex_buf);
+        g_d3d9.hud_vertex_buf = NULL;
+    }
+
+    g_d3d9.hud_vertex_count = 0;
+
     return TRUE;
 }
 
@@ -321,6 +330,23 @@ static BOOL d3d9_create_resources()
             D3DPOOL_MANAGED,
             &g_d3d9.vertex_buf,
             NULL));
+
+    /* Optional: failure only disables HUD scaling */
+    if (FAILED(
+        IDirect3DDevice9_CreateVertexBuffer(
+            g_d3d9.device,
+            sizeof(CUSTOMVERTEX) * 4 * HUD_MAX_REGIONS, 0,
+            D3DFVF_XYZRHW | D3DFVF_TEX1,
+            D3DPOOL_MANAGED,
+            &g_d3d9.hud_vertex_buf,
+            NULL)))
+    {
+        g_d3d9.hud_vertex_buf = NULL;
+    }
+
+    /* Force the HUD quads to be rebuilt for the new textures/resolution */
+    SetRectEmpty(&g_d3d9.hud_viewport);
+    g_d3d9.hud_vertex_count = 0;
 
     err = err || !d3d9_update_vertices(InterlockedExchangeAdd(&g_ddraw.upscale_hack_active, 0), TRUE);
 
@@ -573,6 +599,94 @@ static BOOL d3d9_update_vertices(BOOL upscale_hack, BOOL stretch)
     return FALSE;
 }
 
+/* Rebuild the HUD quads if the game resolution or the viewport changed. */
+static void d3d9_update_hud_vertices()
+{
+    BOOL changed = hud_update(g_ddraw.width, g_ddraw.height);
+
+    RECT vp = {
+        g_ddraw.render.viewport.x,
+        g_ddraw.render.viewport.y,
+        g_ddraw.render.viewport.x + g_ddraw.render.viewport.width,
+        g_ddraw.render.viewport.y + g_ddraw.render.viewport.height };
+
+    if (!changed && EqualRect(&vp, &g_d3d9.hud_viewport))
+        return;
+
+    CopyRect(&g_d3d9.hud_viewport, &vp);
+    g_d3d9.hud_vertex_count = 0;
+
+    int count = hud_region_count();
+
+    if (!g_d3d9.hud_vertex_buf || !count || !g_ddraw.width || !g_ddraw.height)
+        return;
+
+    /* game pixels -> backbuffer pixels */
+    float sx = (float)g_ddraw.render.viewport.width / g_ddraw.width;
+    float sy = (float)g_ddraw.render.viewport.height / g_ddraw.height;
+    float ox = (float)g_ddraw.render.viewport.x;
+    float oy = (float)g_ddraw.render.viewport.y;
+
+    /* game pixels -> texture coordinates */
+    float tu = 1.0f / g_d3d9.tex_width;
+    float tv = 1.0f / g_d3d9.tex_height;
+
+    CUSTOMVERTEX vertices[4 * HUD_MAX_REGIONS];
+
+    for (int i = 0; i < count; i++)
+    {
+        const HUDREGION* r = hud_region(i);
+
+        float x0 = ox + r->dst_l * sx - 0.5f;
+        float y0 = oy + r->dst_t * sy - 0.5f;
+        float x1 = ox + r->dst_r * sx - 0.5f;
+        float y1 = oy + r->dst_b * sy - 0.5f;
+
+        float u0 = r->src_l * tu;
+        float v0 = r->src_t * tv;
+        float u1 = r->src_r * tu;
+        float v1 = r->src_b * tv;
+
+        CUSTOMVERTEX quad[4] =
+        {
+            { x0, y1, 0.0f, 1.0f, u0, v1 },
+            { x0, y0, 0.0f, 1.0f, u0, v0 },
+            { x1, y1, 0.0f, 1.0f, u1, v1 },
+            { x1, y0, 0.0f, 1.0f, u1, v0 }
+        };
+
+        memcpy(&vertices[i * 4], quad, sizeof(quad));
+    }
+
+    void* data;
+    if (SUCCEEDEDX(IDirect3DVertexBuffer9_Lock(g_d3d9.hud_vertex_buf, 0, 0, (void**)&data, 0)))
+    {
+        memcpy(data, vertices, sizeof(CUSTOMVERTEX) * 4 * count);
+        IDirect3DVertexBuffer9_Unlock(g_d3d9.hud_vertex_buf);
+
+        g_d3d9.hud_vertex_count = count * 4;
+    }
+}
+
+static void d3d9_draw_hud()
+{
+    if (!g_d3d9.hud_vertex_count ||
+        g_ddraw.child_window_exists ||
+        InterlockedExchangeAdd(&g_ddraw.upscale_hack_active, 0))
+    {
+        return;
+    }
+
+    IDirect3DDevice9_SetStreamSource(g_d3d9.device, 0, g_d3d9.hud_vertex_buf, 0, sizeof(CUSTOMVERTEX));
+
+    for (int i = 0; i < g_d3d9.hud_vertex_count; i += 4)
+    {
+        IDirect3DDevice9_DrawPrimitive(g_d3d9.device, D3DPT_TRIANGLESTRIP, i, 2);
+    }
+
+    IDirect3DDevice9_SetStreamSource(g_d3d9.device, 0, g_d3d9.vertex_buf, 0, sizeof(CUSTOMVERTEX));
+}
+
 DWORD WINAPI d3d9_render_main(void)
 {
     Sleep(250);
@@ -699,8 +813,11 @@ DWORD WINAPI d3d9_render_main(void)
             IDirect3DDevice9_Clear(g_d3d9.device, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
         }
 
+        d3d9_update_hud_vertices();
+
         IDirect3DDevice9_BeginScene(g_d3d9.device);
         IDirect3DDevice9_DrawPrimitive(g_d3d9.device, D3DPT_TRIANGLESTRIP, 0, 2);
+        d3d9_draw_hud();
         IDirect3DDevice9_EndScene(g_d3d9.device);
 
         if (g_ddraw.bnet_active)

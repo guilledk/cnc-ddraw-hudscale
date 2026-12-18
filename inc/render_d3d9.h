@@ -17,6 +17,9 @@ typedef struct D3D9RENDERER
     LPDIRECT3D9 instance;
     LPDIRECT3DDEVICE9 device;
     LPDIRECT3DVERTEXBUFFER9 vertex_buf;
+    LPDIRECT3DVERTEXBUFFER9 hud_vertex_buf;
+    int hud_vertex_count;
+    RECT hud_viewport;
     IDirect3DTexture9* surface_tex[D3D9_TEXTURE_COUNT];
     IDirect3DTexture9* palette_tex[D3D9_TEXTURE_COUNT];
     IDirect3DPixelShader9* pixel_shader;

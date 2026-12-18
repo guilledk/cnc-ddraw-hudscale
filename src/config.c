@@ -12,6 +12,7 @@
 #include "dllmain.h"
 #include "ini.h"
 #include "versionhelpers.h"
+#include "hud.h"
 
 static void cfg_init();
 static void cfg_create_ini();
@@ -60,6 +61,20 @@ void cfg_load()
     GET_STRING("screenshotdir", ".\\Screenshots\\", g_config.screenshot_dir, sizeof(g_config.screenshot_dir));
     GET_BOOL(g_config.toggle_borderless, "toggle_borderless", FALSE);
     GET_BOOL(g_config.toggle_upscaled, "toggle_upscaled", FALSE);
+
+    /* HUD scaling */
+
+    GET_STRING("hud_scale", "0", g_config.hud_scale, sizeof(g_config.hud_scale));
+    GET_INT(g_config.hud_min_width, "hud_min_width", 1280);
+
+    for (int i = 0; i < 8; i++)
+    {
+        char key[32] = { 0 };
+        _snprintf(key, sizeof(key) - 1, "hud_region%d", i + 1);
+        GET_STRING(key, "", g_config.hud_region[i], sizeof(g_config.hud_region[i]));
+    }
+
+    hud_load_config();
 
     /* Compatibility settings */
 

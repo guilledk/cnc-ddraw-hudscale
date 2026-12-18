@@ -5,6 +5,7 @@
 #include "dd.h"
 #include "hook.h"
 #include "mouse.h"
+#include "hud.h"
 #include "render_d3d9.h"
 #include "config.h"
 #include "screenshot.h"
@@ -117,8 +118,13 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
                     y = (DWORD)(roundf(y * g_ddraw.mouse.unscale_y));
                 }
 
-                pt.x = min(x, g_ddraw.width - 1);
-                pt.y = min(y, g_ddraw.height - 1);
+                x = min(x, g_ddraw.width - 1);
+                y = min(y, g_ddraw.height - 1);
+
+                hud_display_to_game(&x, &y);
+
+                pt.x = x;
+                pt.y = y;
             }
             else
             {
@@ -896,6 +902,8 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
             x = min(x, g_ddraw.width - 1);
             y = min(y, g_ddraw.height - 1);
 
+            hud_display_to_game(&x, &y);
+
             InterlockedExchange((LONG*)&g_ddraw.cursor.x, x);
             InterlockedExchange((LONG*)&g_ddraw.cursor.y, y);
 
@@ -953,6 +961,9 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
         x = min(x, g_ddraw.width - 1);
         y = min(y, g_ddraw.height - 1);
 
+        if (!(g_config.adjmouse && g_config.vhack && !g_config.devmode))
+            hud_display_to_game(&x, &y);
+
         InterlockedExchange((LONG*)&g_ddraw.cursor.x, x);
         InterlockedExchange((LONG*)&g_ddraw.cursor.y, y);
 
@@ -993,6 +1004,8 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 
                 x = min(x, g_ddraw.width - 1);
                 y = min(y, g_ddraw.height - 1);
+
+                hud_display_to_game(&x, &y);
 
                 InterlockedExchange((LONG*)&g_ddraw.cursor.x, x);
                 InterlockedExchange((LONG*)&g_ddraw.cursor.y, y);

@@ -23,6 +23,7 @@
 #include "directinput.h"
 #include "ddpalette.h"
 #include "palette.h"
+#include "hud.h"
 
 
 BOOL WINAPI fake_GetCursorPos(LPPOINT lpPoint)
@@ -76,6 +77,8 @@ BOOL WINAPI fake_GetCursorPos(LPPOINT lpPoint)
             if (diffx || diffy)
                 real_SetCursorPos(realpt.x - diffx, realpt.y - diffy);
         }
+
+        hud_display_to_game(&x, &y);
 
         InterlockedExchange((LONG*)&g_ddraw.cursor.x, x);
         InterlockedExchange((LONG*)&g_ddraw.cursor.y, y);
@@ -262,6 +265,13 @@ BOOL WINAPI fake_SetCursorPos(int X, int Y)
 
     POINT pt = { X, Y };
 
+    {
+        int hx = pt.x, hy = pt.y;
+        hud_game_to_display(&hx, &hy);
+        pt.x = hx;
+        pt.y = hy;
+    }
+
     if (g_config.adjmouse)
     {
         pt.x = (LONG)(roundf(pt.x * g_ddraw.mouse.scale_x));
@@ -421,6 +431,8 @@ LRESULT WINAPI fake_SendMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPar
     {
         int x = GET_X_LPARAM(lParam);
         int y = GET_Y_LPARAM(lParam);
+
+        hud_game_to_display(&x, &y);
 
         if (g_config.adjmouse)
         {
@@ -643,8 +655,13 @@ void HandleMessage(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMa
                 y = (DWORD)(roundf(y * g_ddraw.mouse.unscale_y));
             }
 
-            lpMsg->pt.x = min(x, g_ddraw.width - 1);
-            lpMsg->pt.y = min(y, g_ddraw.height - 1);
+            x = min(x, g_ddraw.width - 1);
+            y = min(y, g_ddraw.height - 1);
+
+            hud_display_to_game(&x, &y);
+
+            lpMsg->pt.x = x;
+            lpMsg->pt.y = y;
         }
         else
         {
@@ -679,6 +696,8 @@ void HandleMessage(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMa
                     x = (DWORD)((x - g_ddraw.render.viewport.x) * g_ddraw.mouse.unscale_x);
                     y = (DWORD)((y - g_ddraw.render.viewport.y) * g_ddraw.mouse.unscale_y);
                 }
+
+                hud_display_to_game(&x, &y);
 
                 InterlockedExchange((LONG*)&g_ddraw.cursor.x, x);
                 InterlockedExchange((LONG*)&g_ddraw.cursor.y, y);
@@ -749,6 +768,9 @@ void HandleMessage(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMa
 
             x = min(x, g_ddraw.width - 1);
             y = min(y, g_ddraw.height - 1);
+
+            if (!(g_config.adjmouse && g_config.vhack && !g_config.devmode))
+                hud_display_to_game(&x, &y);
 
             InterlockedExchange((LONG*)&g_ddraw.cursor.x, x);
             InterlockedExchange((LONG*)&g_ddraw.cursor.y, y);

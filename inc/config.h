@@ -49,6 +49,12 @@ typedef struct CNCDDRAWCONFIG
     BOOL toggle_borderless;
     BOOL toggle_upscaled;
 
+    /* HUD scaling (see hud.h) */
+
+    char hud_scale[16];
+    int hud_min_width;
+    char hud_region[8][64];
+
     /* Compatibility settings */
 
     BOOL noactivateapp;

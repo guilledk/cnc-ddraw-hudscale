@@ -5,6 +5,7 @@
 #include "hook.h"
 #include "utils.h"
 #include "config.h"
+#include "hud.h"
 
 
 BOOL g_mouse_locked;
@@ -41,6 +42,8 @@ void mouse_lock()
         int cur_x = InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.x, 0);
         int cur_y = InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.y, 0);
 
+        hud_game_to_display(&cur_x, &cur_y);
+
         real_SetCursorPos(
             g_config.adjmouse ? (int)(rc.left + (cur_x * g_ddraw.mouse.scale_x)) : rc.left + cur_x,
             g_config.adjmouse ? (int)(rc.top + (cur_y * g_ddraw.mouse.scale_y)) : rc.top + cur_y);
@@ -72,6 +75,8 @@ void mouse_unlock()
 
         int cur_x = InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.x, 0);
         int cur_y = InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.y, 0);
+
+        hud_game_to_display(&cur_x, &cur_y);
 
         real_SetCursorPos(
             (int)(rc.left + (cur_x * g_ddraw.mouse.scale_x)),
