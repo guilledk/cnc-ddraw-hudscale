@@ -76,6 +76,14 @@
  *     colour of the solid lines along the top and bottom of the strip, and the height
  *     of the button row in pixels
  *
+ * Form: a page that the game stretches to the whole screen, but not its text (eg. to save
+ * a game). While it is open the contents of its buttons, text inputs and lists are enlarged
+ * in place, instead of the regions and overlays. The view of a list that does not fit
+ * follows the mouse once that is in the lower half.
+ *
+ *   hud_form=RRGGBB,RRGGBB
+ *     colour of the outline of all controls, and of the second line that only buttons have
+ *
  * Coordinates are game pixels:
  *   left/top    : negative values count from the right/bottom edge (width + v)
  *   right/bottom: zero or negative values count from the right/bottom edge (width + v)
@@ -151,10 +159,19 @@ void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
 int hud_dialog(HUDDIALOG* out);
 
 /*
- * The open page as two parts that fill the screen, the strip and the button row.
- * Returns FALSE if none is open.
+ * The enlarged parts of the open page or form, later ones are on top, without those that
+ * are behind a dialog. Returns FALSE if no page or form is open.
  */
-int hud_page(HUDREGION parts[2], float* scale);
+#define HUD_MAX_PAGE_PARTS 12
+
+typedef struct HUDPAGE
+{
+    float scale;
+    int count;
+    HUDREGION parts[HUD_MAX_PAGE_PARTS];
+} HUDPAGE;
+
+int hud_page(HUDPAGE* out);
 
 /*
  * Text inputs of a dialog are real edit controls on top of the game window, which would be

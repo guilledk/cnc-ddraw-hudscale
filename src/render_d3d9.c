@@ -872,13 +872,15 @@ static void d3d9_update_hud_dialog()
         usable ? (int)g_ddraw.primary->pitch : 0,
         usable ? g_ddraw.primary->palette->data_rgb : NULL);
 
-    HUDREGION page[2];
+    HUDPAGE page;
 
-    g_d3d9.hud_page_visible = hud_page(page, &g_d3d9.hud_page_scale);
+    g_d3d9.hud_page_visible = hud_page(&page);
+    g_d3d9.hud_page_count = g_d3d9.hud_page_visible ? page.count : 0;
+    g_d3d9.hud_page_scale = page.scale;
 
-    for (int i = 0; i < 2 && g_d3d9.hud_page_visible; i++)
+    for (int i = 0; i < g_d3d9.hud_page_count; i++)
     {
-        const HUDREGION* r = &page[i];
+        const HUDREGION* r = &page.parts[i];
         CUSTOMVERTEX* v = g_d3d9.hud_page_fan[i];
 
         d3d9_hud_quad(
@@ -1314,11 +1316,14 @@ static void d3d9_draw_hud()
         return;
     }
 
-    /* An open page replaces everything else */
+    /* An open page replaces everything else but a dialog */
     if (g_d3d9.hud_page_visible)
     {
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < g_d3d9.hud_page_count; i++)
             d3d9_draw_hud_surface(g_d3d9.hud_page_scale, 4, g_d3d9.hud_page_fan[i]);
+
+        if (g_d3d9.hud_dialog_visible)
+            d3d9_draw_hud_surface(g_d3d9.hud_dialog_scale, ARRAYSIZE(g_d3d9.hud_dialog_fan), g_d3d9.hud_dialog_fan);
 
         IDirect3DDevice9_SetStreamSource(g_d3d9.device, 0, g_d3d9.vertex_buf, 0, sizeof(CUSTOMVERTEX));
         return;

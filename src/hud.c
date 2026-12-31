@@ -65,6 +65,8 @@ static struct
     HUDDIALOGCFG dialog_cfg[HUD_MAX_DIALOGS];
     unsigned int page_color; /* 0x00RRGGBB */
     int page_footer;        /* 0 = no page configured */
+    BOOL form;
+    unsigned int form_color, form_color2;
 
     /* computed for the current resolution */
     volatile LONG width;
@@ -83,6 +85,7 @@ static void hud_page_close();
 static int hud_page_is_open();
 static int hud_page_on_surface(const unsigned char* bits, int pitch);
 static volatile LONG g_mouse_display_x;
+static volatile LONG g_mouse_display_y;
 
 static int hud_parse_anchor(const char* s)
 {
@@ -299,6 +302,14 @@ void hud_load_config()
         g_hud.page_footer = 0;
     }
 
+    if (g_config.hud_form[0])
+    {
+        g_hud.form = sscanf(g_config.hud_form, " %x , %x", &g_hud.form_color, &g_hud.form_color2) == 2;
+
+        if (!g_hud.form)
+            TRACE("hud: ignoring invalid hud_form=%s\n", g_config.hud_form);
+    }
+
     if (g_config.hud_cursor[0])
     {
         char colors[128] = { 0 };
@@ -468,7 +479,7 @@ int hud_update(int width, int height)
 
     InterlockedExchange(&g_hud.width, width);
     InterlockedExchange(&g_hud.height, height);
-    InterlockedExchange(&g_hud.active, enabled && (region_count > 0 || overlay_count > 0 || g_hud.dialog_cfg_count > 0 || g_hud.page_footer > 0));
+    InterlockedExchange(&g_hud.active, enabled && (region_count > 0 || overlay_count > 0 || g_hud.dialog_cfg_count > 0 || g_hud.page_footer > 0 || g_hud.form));
 
     hud_log(
         "layout %dx%d scale=%.2f enabled=%d regions=%d overlays=%d",
@@ -590,20 +601,15 @@ void hud_display_to_game(int* x, int* y)
     float px = *x + 0.5f;
     float py = *y + 0.5f;
     HUDDIALOG dlg;
-    HUDREGION page[2];
-    float page_scale;
+    HUDPAGE page;
+    BOOL moved = InterlockedExchange(&g_mouse_display_x, *x) != *x;
 
-    if (InterlockedExchange(&g_mouse_display_x, *x) != *x && hud_page_is_open())
+    moved |= InterlockedExchange(&g_mouse_display_y, *y) != *y;
+
+    BOOL have_page = hud_page(&page);
+
+    if (have_page && moved)
         ReleaseSemaphore(g_ddraw.render.sem, 1, NULL); /* the game may be paused: redraw for the new view */
-
-    if (hud_page(page, &page_scale))
-    {
-        const HUDREGION* r = &page[py >= page[1].dst_t];
-
-        *x = max(r->src_l, min(r->src_r - 1, r->src_l + (int)floorf((px - r->dst_l) / page_scale)));
-        *y = max(r->src_t, min(r->src_b - 1, r->src_t + (int)floorf((py - r->dst_t) / page_scale)));
-        return;
-    }
 
     /* An open dialog covers everything else */
     if (hud_dialog(&dlg) && hud_in_dst(&dlg.rect, px, py))
@@ -614,6 +620,21 @@ void hud_display_to_game(int* x, int* y)
         *y = max(r->src_t, min(r->src_b - 1, r->src_t + (int)floorf((py - r->dst_t) / dlg.scale)));
         return;
     }
+
+    for (int i = page.count - 1; have_page && i >= 0; i--)
+    {
+        const HUDREGION* r = &page.parts[i];
+
+        if (hud_in_dst(r, px, py))
+        {
+            *x = max(r->src_l, min(r->src_r - 1, r->src_l + (int)floorf((px - r->dst_l) / page.scale)));
+            *y = max(r->src_t, min(r->src_b - 1, r->src_t + (int)floorf((py - r->dst_t) / page.scale)));
+            return;
+        }
+    }
+
+    if (have_page)
+        return;
 
     /* Later regions are drawn on top, so test them first */
     for (int i = g_hud.region_count - 1; i >= 0; i--)
@@ -656,16 +677,19 @@ void hud_game_to_display(int* x, int* y)
     int w = InterlockedExchangeAdd(&g_hud.width, 0);
     int h = InterlockedExchangeAdd(&g_hud.height, 0);
 
-    HUDREGION page[2];
-    float page_scale;
+    HUDPAGE page;
+    BOOL have_page = hud_page(&page);
 
-    if (hud_page(page, &page_scale))
+    for (int i = page.count - 1; have_page && i >= 0; i--)
     {
-        const HUDREGION* r = &page[*y >= page[1].src_t];
+        const HUDREGION* r = &page.parts[i];
 
-        *x = max(0, min(w - 1, (int)floorf(r->dst_l + (*x + 0.5f - r->src_l) * page_scale)));
-        *y = max(0, min(h - 1, (int)floorf(r->dst_t + (*y + 0.5f - r->src_t) * page_scale)));
-        return;
+        if (hud_in_src(r, *x, *y))
+        {
+            *x = max(0, min(w - 1, (int)floorf(r->dst_l + (*x + 0.5f - r->src_l) * page.scale)));
+            *y = max(0, min(h - 1, (int)floorf(r->dst_t + (*y + 0.5f - r->src_t) * page.scale)));
+            return;
+        }
     }
 
     HUDDIALOG dlg;
@@ -677,6 +701,9 @@ void hud_game_to_display(int* x, int* y)
         *y = max(0, min(h - 1, (int)floorf(dlg.rect.dst_t + (*y + 0.5f - dlg.rect.src_t) * dlg.scale)));
         return;
     }
+
+    if (have_page)
+        return;
 
     /* A point inside a region's source shows up inside its enlarged copy */
     for (int i = g_hud.region_count - 1; i >= 0; i--)
@@ -1509,27 +1536,33 @@ static void hud_scan_borders(const HUDSCAN* s, RECT* best)
     }
 }
 
-/* ---- full-screen page ---- */
+/* ---- full-screen pages and forms ---- */
+
+#define HUD_FORM_LINE_H 60      /* lists are taller than this */
+#define HUD_FORM_SCROLL_W 60    /* max width of the scroll bar of a list */
+#define HUD_FORM_TEXT_W 60      /* the rows of a list have text within this distance from the left */
+#define HUD_FORM_FOOTER(h) ((h) / 8) /* the buttons are in this part of the screen */
 
 static struct
 {
     int open;
-    float scale;
-    HUDREGION strip;        /* src_l/src_r without panning */
-    HUDREGION footer;
+    HUDPAGE page;                       /* without panning */
+    POINT hidden[HUD_MAX_PAGE_PARTS];   /* size of what is out of view */
+    int control_count;                  /* form only */
+    RECT controls[HUD_MAX_PAGE_PARTS];
 } g_page;
 
 /* Mouse position on screen (game pixels), the view of the page follows it */
 static volatile LONG g_mouse_display_x;
+static volatile LONG g_mouse_display_y;
 
-/* TRUE if row y is one solid line from edge to edge, except where the cursor covers it. */
-static int hud_scan_full_row(const HUDSCAN* s, int y)
+/* TRUE if n pixels from (x, y) on are one solid line, except where the cursor covers it. */
+static int hud_scan_solid(const HUDSCAN* s, const unsigned char* lut, int x, int y, int dx, int dy, int n)
 {
-    const unsigned char* row = s->bits + (size_t)y * s->pitch;
     int misses = 0;
 
-    for (int x = 0; x < s->w && misses <= HUD_DLG_GAP; x++)
-        misses += !s->c1[row[x]];
+    for (int i = 0; i < n && misses <= HUD_DLG_GAP; i++)
+        misses += !hud_scan_is(s, lut, x + dx * i, y + dy * i);
 
     return misses <= HUD_DLG_GAP;
 }
@@ -1539,10 +1572,10 @@ static int hud_scan_strip(const HUDSCAN* s, int* first, int* last)
 {
     int t = 0, b = s->h - 1;
 
-    while (t < s->h && !hud_scan_full_row(s, t))
+    while (t < s->h && !hud_scan_solid(s, s->c1, 0, t, 1, 0, s->w))
         t++;
 
-    while (b > t && !hud_scan_full_row(s, b))
+    while (b > t && !hud_scan_solid(s, s->c1, 0, b, 1, 0, s->w))
         b--;
 
     *first = t;
@@ -1551,16 +1584,88 @@ static int hud_scan_strip(const HUDSCAN* s, int* first, int* last)
     return b + 1 - t >= s->h / 4 && b < s->h - g_hud.page_footer;
 }
 
+/* Buttons have a second line inside of the outline */
+static int hud_scan_is_button(const HUDSCAN* s, const RECT* rc)
+{
+    return
+        rc->bottom - rc->top > 8 &&
+        hud_scan_solid(s, s->c2, rc->left + 2, rc->top + 2, 1, 0, rc->right - rc->left - 4);
+}
+
+/* Find the outlined controls from row `top` on, returns how many. Buttons anywhere but at the bottom are dialogs. */
+static int hud_scan_controls(const HUDSCAN* s, int top, RECT* out, int max)
+{
+    int min_w = s->w / 8;
+    int step = min_w / 2;
+    int count = 0;
+
+    for (int y = top; y < s->h; y++)
+    {
+        for (int x = step; x < s->w && count < max; x += step)
+        {
+            if (!hud_scan_is(s, s->c1, x, y))
+                continue;
+
+            BOOL inside = FALSE;
+
+            for (int i = 0; i < count; i++)
+                inside |= PtInRect(&out[i], (POINT){ x, y });
+
+            if (inside)
+                continue;
+
+            RECT rc = { x, y, x + 1, y + 1 };
+
+            while (hud_scan_is(s, s->c1, rc.left - 1, y))
+                rc.left--;
+
+            while (hud_scan_is(s, s->c1, rc.right, y))
+                rc.right++;
+
+            while (hud_scan_is(s, s->c1, rc.left, rc.bottom))
+                rc.bottom++;
+
+            int w = rc.right - rc.left;
+            int h = rc.bottom - rc.top;
+
+            if (w >= min_w && h >= 8 &&
+                hud_scan_solid(s, s->c1, rc.left, rc.bottom - 1, 1, 0, w) &&
+                hud_scan_is(s, s->c1, rc.right - 1, rc.top + h / 4) &&
+                hud_scan_is(s, s->c1, rc.right - 1, rc.top + h / 2) &&
+                (y >= s->h - HUD_FORM_FOOTER(s->h) || !hud_scan_is_button(s, &rc)))
+            {
+                out[count++] = rc;
+            }
+        }
+    }
+
+    return count;
+}
+
+/* A form has at least one wide button at the bottom of the screen */
+static int hud_scan_form(const HUDSCAN* s)
+{
+    RECT rc[HUD_MAX_PAGE_PARTS];
+    int count = hud_scan_controls(s, s->h - HUD_FORM_FOOTER(s->h), rc, HUD_MAX_PAGE_PARTS);
+
+    for (int i = 0; i < count; i++)
+    {
+        if (hud_scan_is_button(s, &rc[i]))
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
 /*
- * TRUE if the page is open or being drawn: the game draws the labels of a new page before
+ * TRUE if a page is open or being drawn: the game draws the labels of a new page before
  * the renderer gets to see it, they must not be mistaken for text of an overlay.
  */
 static int hud_page_on_surface(const unsigned char* bits, int pitch)
 {
     const IDirectDrawSurfaceImpl* primary = g_ddraw.primary;
-    int t, b;
 
-    if (!g_hud.page_footer)
+    if (!g_hud.page_footer && !g_hud.form)
         return FALSE;
 
     if (hud_page_is_open())
@@ -1569,10 +1674,55 @@ static int hud_page_on_surface(const unsigned char* bits, int pitch)
     if (!primary || !primary->palette)
         return FALSE;
 
+    const RGBQUAD* pal = primary->palette->data_rgb;
     HUDSCAN s = { bits, pitch, (int)g_ddraw.width, (int)g_ddraw.height };
-    hud_scan_colors(s.c1, primary->palette->data_rgb, g_hud.page_color);
 
-    return hud_scan_strip(&s, &t, &b);
+    if (g_hud.page_footer)
+    {
+        int t, b;
+
+        hud_scan_colors(s.c1, pal, g_hud.page_color);
+
+        if (hud_scan_strip(&s, &t, &b))
+            return TRUE;
+    }
+
+    if (g_hud.form)
+    {
+        hud_scan_colors(s.c1, pal, g_hud.form_color);
+        hud_scan_colors(s.c2, pal, g_hud.form_color2);
+
+        return hud_scan_form(&s);
+    }
+
+    return FALSE;
+}
+
+static void hud_page_set(const HUDPAGE* page, const POINT* hidden)
+{
+    hud_cap_lock();
+
+    int changed = !g_page.open || g_page.page.count != page->count || g_page.page.scale != page->scale;
+
+    g_page.open = TRUE;
+    g_page.page = *page;
+    memcpy(g_page.hidden, hidden, sizeof(g_page.hidden));
+
+    hud_cap_unlock();
+
+    if (!changed)
+        return;
+
+    hud_log("page parts=%d scale=%.2f", page->count, page->scale);
+
+    for (int i = 0; i < page->count; i++)
+    {
+        const HUDREGION* r = &page->parts[i];
+
+        hud_log(
+            "page part src=(%d,%d)-(%d,%d) dst=(%.0f,%.0f)-(%.0f,%.0f) hidden=%ld,%ld",
+            r->src_l, r->src_t, r->src_r, r->src_b, r->dst_l, r->dst_t, r->dst_r, r->dst_b, hidden[i].x, hidden[i].y);
+    }
 }
 
 /* Find the strip of the page and lay out the enlarged page. Returns FALSE if it is not open. */
@@ -1582,10 +1732,7 @@ static int hud_page_scan(const HUDSCAN* s)
     int footer = g_hud.page_footer;
 
     if (!hud_scan_strip(s, &t, &b))
-    {
-        hud_page_close();
         return FALSE;
-    }
 
     float w = (float)s->w;
     float h = (float)s->h;
@@ -1596,19 +1743,112 @@ static int hud_page_scan(const HUDSCAN* s)
     int top = max(0, min(s->h - footer - rows, (t + b + 1 - rows) / 2));
     int cols = (int)ceilf(w / scale);
 
-    hud_cap_lock();
+    HUDPAGE page = { scale, 2 };
+    POINT hidden[HUD_MAX_PAGE_PARTS] = { { s->w - cols, 0 } };
 
-    int changed = !g_page.open || g_page.scale != scale || g_page.strip.src_t != top;
+    page.parts[0] = (HUDREGION){ 0, top, cols, top + rows, 0.0f, 0.0f, cols * scale, rows * scale };
+    page.parts[1] = (HUDREGION){ s->w - cols, s->h - footer, s->w, s->h, w - cols * scale, h - footer * scale, w, h };
 
-    g_page.scale = scale;
-    g_page.strip = (HUDREGION){ 0, top, cols, top + rows, 0.0f, 0.0f, cols * scale, rows * scale };
-    g_page.footer = (HUDREGION){ s->w - cols, s->h - footer, s->w, s->h, w - cols * scale, h - footer * scale, w, h };
-    g_page.open = TRUE;
+    hud_page_set(&page, hidden);
 
-    hud_cap_unlock();
+    return TRUE;
+}
 
-    if (changed)
-        hud_log("page strip=%d-%d src rows=%d-%d scale=%.2f", t, b + 1, top, top + rows, scale);
+/* Height of the rows with text in the list at rc */
+static int hud_scan_list_text(const HUDSCAN* s, const RGBQUAD* pal, const RECT* rc)
+{
+    unsigned char bright[256];
+
+    for (int i = 0; i < 256; i++)
+        bright[i] = pal[i].rgbGreen >= 0x90;
+
+    for (int y = rc->bottom - 1; y >= rc->top; y--)
+    {
+        for (int x = rc->left; x < rc->left + HUD_FORM_TEXT_W; x++)
+        {
+            if (hud_scan_is(s, bright, x, y))
+                return y + 1 - rc->top;
+        }
+    }
+
+    return 0;
+}
+
+/* Find the controls of a form and enlarge their contents. Returns FALSE if none is open. */
+static int hud_form_scan(const HUDSCAN* s, const RGBQUAD* pal)
+{
+    RECT rc[HUD_MAX_PAGE_PARTS];
+    int count = 0;
+
+    if (hud_scan_form(s))
+        count = hud_scan_controls(s, 0, rc, HUD_MAX_PAGE_PARTS);
+
+    /* the cursor may hide the outline of a control that was there before */
+    if (g_page.open && count < g_page.control_count)
+    {
+        BOOL still_open = FALSE;
+
+        for (int i = 0; i < g_page.control_count; i++)
+            still_open |= hud_scan_is_button(s, &g_page.controls[i]);
+
+        if (still_open)
+        {
+            count = g_page.control_count;
+            memcpy(rc, g_page.controls, sizeof(rc));
+        }
+    }
+
+    if (!count)
+        return FALSE;
+
+    HUDPAGE page = { g_hud.scale };
+    POINT hidden[HUD_MAX_PAGE_PARTS] = { 0 };
+
+    for (int i = 0; i < count; i++)
+    {
+        HUDREGION* r = &page.parts[page.count];
+        RECT in = rc[i];
+        BOOL button = hud_scan_is_button(s, &in);
+
+        InflateRect(&in, button ? -4 : -1, button ? -4 : -1);
+
+        BOOL list = !button && in.bottom - in.top > HUD_FORM_LINE_H;
+
+        /* keep the scroll bar as it is */
+        for (int x = in.right - 4; list && x > in.right - HUD_FORM_SCROLL_W; x--)
+        {
+            if (hud_scan_solid(s, s->c1, x, in.top + 2, 0, 1, in.bottom - in.top - 4))
+            {
+                in.right = x;
+                break;
+            }
+        }
+
+        int w = (int)((in.right - in.left) / page.scale);
+        int h = in.bottom - in.top;
+
+        /* a text input is only as high as its text, so it has to grow */
+        if (button || list)
+            h = (int)(h / page.scale);
+
+        r->src_l = button ? (in.left + in.right - w) / 2 : in.left;
+        r->src_t = button ? (in.top + in.bottom - h) / 2 : in.top;
+        r->src_r = r->src_l + w;
+        r->src_b = r->src_t + h;
+        r->dst_l = (float)in.left;
+        r->dst_t = button || list ? (float)in.top : floorf((in.top + in.bottom - h * page.scale) / 2);
+        r->dst_r = r->dst_l + w * page.scale;
+        r->dst_b = r->dst_t + h * page.scale;
+
+        if (list)
+            hidden[page.count].y = max(0, hud_scan_list_text(s, pal, &in) + 4 - h);
+
+        page.count++;
+    }
+
+    hud_page_set(&page, hidden);
+    g_page.control_count = count;
+    memcpy(g_page.controls, rc, sizeof(rc));
 
     return TRUE;
 }
@@ -1618,48 +1858,63 @@ static void hud_page_close()
     hud_cap_lock();
     int was_open = g_page.open;
     g_page.open = FALSE;
+    g_page.control_count = 0;
     hud_cap_unlock();
 
     if (was_open)
         hud_log("page closed");
 }
 
-int hud_page(HUDREGION parts[2], float* scale)
+int hud_page(HUDPAGE* out)
 {
-    if (!g_hud.page_footer || !hud_active())
+    out->count = 0;
+
+    if ((!g_hud.page_footer && !g_hud.form) || !hud_active())
         return FALSE;
 
     hud_cap_lock();
 
     int open = g_page.open;
-    parts[0] = g_page.strip;
-    parts[1] = g_page.footer;
-    *scale = g_page.scale;
+    *out = g_page.page;
+    out->count = 0;
+
+    for (int i = 0; open && i < g_page.page.count; i++)
+    {
+        /* all of it is within reach: the left end with the mouse at the left edge, the right end at the right */
+        HUDREGION* r = &out->parts[out->count];
+
+        *r = g_page.page.parts[i];
+
+        float x = (InterlockedExchangeAdd(&g_mouse_display_x, 0) - r->dst_l) / max(1.0f, r->dst_r - r->dst_l - 1);
+        float y = (InterlockedExchangeAdd(&g_mouse_display_y, 0) - r->dst_t) / max(1.0f, r->dst_b - r->dst_t - 1);
+        int pan_x = (int)(max(0.0f, min(1.0f, x)) * g_page.hidden[i].x + 0.5f);
+        int pan_y = (int)(max(0.0f, min(1.0f, y * 2 - 1)) * g_page.hidden[i].y + 0.5f);
+
+        r->src_l += pan_x;
+        r->src_r += pan_x;
+        r->src_t += pan_y;
+        r->src_b += pan_y;
+
+        /* leave out what is behind a dialog, else that would show up twice */
+        const HUDREGION* d = &g_dialog.rect;
+
+        if (!g_dialog_open ||
+            r->src_l >= d->src_r || r->src_r <= d->src_l || r->src_t >= d->src_b || r->src_b <= d->src_t)
+        {
+            out->count++;
+        }
+    }
 
     hud_cap_unlock();
-
-    if (open)
-    {
-        /* all of the strip is within reach: left end with the mouse at the left edge, right end at the right */
-        int w = InterlockedExchangeAdd(&g_hud.width, 0);
-        int hidden = w - parts[0].src_r;
-        int pan = (int)((float)InterlockedExchangeAdd(&g_mouse_display_x, 0) * hidden / max(1, w - 1) + 0.5f);
-
-        pan = max(0, min(hidden, pan));
-
-        parts[0].src_l += pan;
-        parts[0].src_r += pan;
-    }
 
     return open;
 }
 
 static int hud_page_is_open()
 {
-    HUDREGION parts[2];
-    float scale;
+    HUDPAGE page;
 
-    return hud_page(parts, &scale);
+    return hud_page(&page);
 }
 
 /* Lay out the enlarged copy of the dialog at rc, or forget the dialog if NULL. */
@@ -1719,7 +1974,7 @@ static void hud_dialog_set(const RECT* rc, int radius)
 
 void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
 {
-    if (!g_hud.dialog_cfg_count && !g_hud.page_footer)
+    if (!g_hud.dialog_cfg_count && !g_hud.page_footer && !g_hud.form)
         return;
 
     RECT best = { 0 };
@@ -1736,7 +1991,29 @@ void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
             page = hud_page_scan(&s);
         }
 
-        for (int i = 0; !page && i < g_hud.dialog_cfg_count; i++)
+        /* unlike the page, a form can have a dialog on top of it */
+        BOOL form = FALSE;
+
+        if (!page && g_hud.form)
+        {
+            hud_scan_colors(s.c1, pal, g_hud.form_color);
+            hud_scan_colors(s.c2, pal, g_hud.form_color2);
+            form = hud_form_scan(&s, pal);
+
+            /* the frame of its dialogs looks like that of the buttons below */
+            if (form)
+            {
+                HUDSCAN above = s;
+
+                above.h -= HUD_FORM_FOOTER(s.h);
+                hud_scan_borders(&above, &best);
+            }
+        }
+
+        if (!page && !form)
+            hud_page_close();
+
+        for (int i = 0; !page && !form && i < g_hud.dialog_cfg_count; i++)
         {
             const HUDDIALOGCFG* c = &g_hud.dialog_cfg[i];
             RECT prev = best;
@@ -1759,7 +2036,7 @@ void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
 
 int hud_dialog(HUDDIALOG* out)
 {
-    if (!g_hud.dialog_cfg_count || !hud_active())
+    if ((!g_hud.dialog_cfg_count && !g_hud.form) || !hud_active())
         return FALSE;
 
     hud_cap_lock();
@@ -2082,5 +2359,5 @@ static int hud_dialog_contains(const RECT* rc)
 
 int hud_configured()
 {
-    return g_hud.region_cfg_count > 0 || g_hud.overlay_cfg_count > 0 || g_hud.dialog_cfg_count > 0 || g_hud.page_footer > 0;
+    return g_hud.region_cfg_count > 0 || g_hud.overlay_cfg_count > 0 || g_hud.dialog_cfg_count > 0 || g_hud.page_footer > 0 || g_hud.form;
 }
