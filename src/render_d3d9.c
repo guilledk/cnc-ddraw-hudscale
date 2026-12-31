@@ -780,87 +780,6 @@ static void d3d9_update_hud_vertices()
     }
 }
 
-/*
- * "stack" overlays: keep only the block of text lines that rests on the bottom
- * edge of the source rect, with small gaps between lines and every line ending
- * at the same right margin (eg. the score list). Games leave stray copies of
- * such text behind when the view scrolls over areas they don't repaint; those
- * copies sit above a larger gap or are shifted sideways, so they are dropped.
- */
-#define HUD_STACK_BOTTOM_SLACK 40 /* max empty rows between the bottom edge and the first line */
-#define HUD_STACK_MAX_GAP 12      /* max empty rows between two lines of the block */
-#define HUD_STACK_ALIGN_TOL 3     /* max difference of a line's right end from the margin */
-
-static void d3d9_hud_stack_filter(const HUDOVERLAY* o, const DWORD* lut, int w, int h, unsigned char* keep_row)
-{
-    /* rightmost key pixel of each row, -1 if the row has none */
-    static int row_right[4096];
-
-    for (int y = 0; y < h; y++)
-    {
-        const unsigned char* src =
-            (const unsigned char*)g_ddraw.primary->surface +
-            (size_t)(o->rect.src_t + y) * g_ddraw.primary->pitch +
-            o->rect.src_l;
-
-        row_right[y] = -1;
-
-        for (int x = w - 1; x >= 0; x--)
-        {
-            if (lut[src[x]])
-            {
-                row_right[y] = x;
-                break;
-            }
-        }
-
-        keep_row[y] = 0;
-    }
-
-    int margin = -1;
-    int gap = 0;
-    BOOL started = FALSE;
-    int y = h - 1;
-
-    while (y >= 0)
-    {
-        if (row_right[y] < 0)
-        {
-            gap++;
-
-            if ((!started && gap > HUD_STACK_BOTTOM_SLACK) || (started && gap > HUD_STACK_MAX_GAP))
-                break;
-
-            y--;
-            continue;
-        }
-
-        /* a text line: run of rows that contain key pixels */
-        int line_bottom = y;
-        int line_right = -1;
-
-        while (y >= 0 && row_right[y] >= 0)
-        {
-            line_right = max(line_right, row_right[y]);
-            y--;
-        }
-
-        int line_top = y + 1;
-
-        if (margin < 0)
-            margin = line_right;
-
-        if (abs(line_right - margin) <= HUD_STACK_ALIGN_TOL)
-        {
-            for (int k = line_top; k <= line_bottom; k++)
-                keep_row[k] = 1;
-        }
-
-        started = TRUE;
-        gap = 0;
-    }
-}
-
 /* Find an open page or dialog. Must be called with g_ddraw.cs held. */
 static void d3d9_update_hud_dialog()
 {
@@ -1089,10 +1008,6 @@ static void d3d9_update_hud_overlays()
     if (!g_d3d9.hud_overlay_count || !g_ddraw.primary || !g_ddraw.primary->palette || g_ddraw.bpp != 8)
         return;
 
-    BOOL over_hud = hud_cursor_over_regions(
-        InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.x, 0),
-        InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.y, 0));
-
     const RGBQUAD* pal = g_ddraw.primary->palette->data_rgb;
 
     for (int i = 0; i < g_d3d9.hud_overlay_count; i++)
@@ -1101,7 +1016,7 @@ static void d3d9_update_hud_overlays()
 
         g_d3d9.hud_overlay_visible[i] = FALSE;
 
-        if (!g_d3d9.hud_overlay_tex[i] || (o->hover_only && !over_hud))
+        if (!g_d3d9.hud_overlay_tex[i])
             continue;
 
         /* palette index -> ARGB, zero (transparent) for non-key colours */
@@ -1133,17 +1048,6 @@ static void d3d9_update_hud_overlays()
             continue;
         }
 
-        /* rows to keep; everything else is written transparent */
-        static unsigned char keep_row[4096];
-
-        if (h > (int)sizeof(keep_row))
-            continue;
-
-        memset(keep_row, 1, h);
-
-        if (o->stack)
-            d3d9_hud_stack_filter(o, lut, w, h, keep_row);
-
         RECT rc = { 0, 0, w, h };
         D3DLOCKED_RECT lock_rc;
 
@@ -1160,12 +1064,6 @@ static void d3d9_update_hud_overlays()
                 o->rect.src_l;
 
             DWORD* dst = (DWORD*)((unsigned char*)lock_rc.pBits + (size_t)y * lock_rc.Pitch);
-
-            if (!keep_row[y])
-            {
-                memset(dst, 0, (size_t)w * sizeof(DWORD));
-                continue;
-            }
 
             for (int x = 0; x < w; x++)
             {

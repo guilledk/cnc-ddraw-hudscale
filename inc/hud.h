@@ -32,10 +32,6 @@
  *     dx/dy may end in "x" to mean "times (scale - 1)", eg. -250x moves up by the
  *     extra height a 250 px tall bar gets when enlarged
  *     mode: always - draw every frame
- *           hover  - draw only while the cursor is over a HUD region
- *           stack  - draw every frame, but only the block of right-aligned text
- *                    lines resting on the bottom edge (drops stray copies the
- *                    game leaves behind when scrolling, eg. score trails)
  *           blit   - draw only the colour-keyed sprites (text, icons) the game
  *                    blitted into the rect during the last frame, ignoring
  *                    whatever else is in the rect; colours may be * (any)
@@ -133,9 +129,6 @@ typedef struct HUDCURSOR
 typedef struct HUDOVERLAY
 {
     HUDREGION rect;
-    int hover_only;
-    /* keep only a right-aligned block of text lines resting on the bottom edge */
-    int stack;
     /* draw the sprites the game blitted into the rect this frame instead of its pixels */
     int blit;
     /* draw only (key colour) pixels inside text the game drew with GDI into the rect this frame */

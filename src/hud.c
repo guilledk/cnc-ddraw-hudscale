@@ -33,8 +33,6 @@ typedef struct HUDRECTCFG
 typedef struct HUDOVERLAYCFG
 {
     HUDRECTCFG rect;
-    int hover_only;
-    int stack;
     int blit;
     int text;
     int color_count;
@@ -214,12 +212,10 @@ static void hud_parse_overlay(const char* key, const char* s)
 
     const char* mode = tok[7];
 
-    c.hover_only = _stricmp(mode, "hover") == 0;
-    c.stack = _stricmp(mode, "stack") == 0;
     c.blit = _stricmp(mode, "blit") == 0;
     c.text = _stricmp(mode, "text") == 0;
 
-    if (!c.hover_only && !c.stack && !c.blit && !c.text && _stricmp(mode, "always") != 0)
+    if (!c.blit && !c.text && _stricmp(mode, "always") != 0)
     {
         TRACE("hud: ignoring %s with unknown mode %s\n", key, mode);
         return;
@@ -466,8 +462,6 @@ int hud_update(int width, int height)
         if (!hud_resolve_rect(&c->rect, width, height, &o->rect))
             continue;
 
-        o->hover_only = c->hover_only;
-        o->stack = c->stack;
         o->blit = c->blit;
         o->text = c->text;
         o->color_count = c->color_count;
@@ -477,7 +471,7 @@ int hud_update(int width, int height)
             "hud: overlay %d src=(%d,%d)-(%d,%d) dst=(%.1f,%.1f)-(%.1f,%.1f) %s colors=%d\n",
             overlay_count, o->rect.src_l, o->rect.src_t, o->rect.src_r, o->rect.src_b,
             o->rect.dst_l, o->rect.dst_t, o->rect.dst_r, o->rect.dst_b,
-            o->hover_only ? "hover" : o->stack ? "stack" : o->blit ? "blit" : o->text ? "text" : "always", o->color_count);
+            o->blit ? "blit" : o->text ? "text" : "always", o->color_count);
 
         overlay_count++;
     }
