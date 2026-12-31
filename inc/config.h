@@ -57,6 +57,7 @@ typedef struct CNCDDRAWCONFIG
     int hud_filter;
     char hud_region[8][64];
     char hud_overlay[8][192];
+    char hud_dialog[4][64];
     BOOL hud_debug;
     char hud_cursor[128];
 

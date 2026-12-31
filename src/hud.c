@@ -40,6 +40,14 @@ typedef struct HUDOVERLAYCFG
     unsigned int colors[HUD_MAX_OVERLAY_COLORS];
 } HUDOVERLAYCFG;
 
+typedef struct HUDDIALOGCFG
+{
+    int border;             /* "border" frame, otherwise "corner" */
+    unsigned int color;     /* 0x00RRGGBB */
+    unsigned int color2;
+    int radius;
+} HUDDIALOGCFG;
+
 static struct
 {
     float cfg_scale;  /* 0 = auto (from the resolution) */
@@ -52,6 +60,8 @@ static struct
     int overlay_cfg_count;
     HUDOVERLAYCFG overlay_cfg[HUD_MAX_OVERLAYS];
     HUDCURSOR cursor;
+    int dialog_cfg_count;
+    HUDDIALOGCFG dialog_cfg[HUD_MAX_DIALOGS];
 
     /* computed for the current resolution */
     volatile LONG width;
@@ -64,6 +74,8 @@ static struct
 } g_hud;
 
 static void hud_cap_resize();
+static void hud_dialog_set(const RECT* rc, int radius);
+static int hud_dialog_contains(const RECT* rc);
 
 static int hud_parse_anchor(const char* s)
 {
@@ -218,6 +230,22 @@ static void hud_parse_overlay(const char* key, const char* s)
         g_hud.overlay_cfg[g_hud.overlay_cfg_count++] = c;
 }
 
+static void hud_parse_dialog(const char* key, const char* s)
+{
+    char kind[16] = { 0 };
+    HUDDIALOGCFG c = { 0 };
+
+    if (sscanf(s, " %15[a-zA-Z] , %x , %x , %d", kind, &c.color, &c.color2, &c.radius) < 3 || c.radius < 0 ||
+        ((c.border = _stricmp(kind, "border") == 0) == FALSE && _stricmp(kind, "corner") != 0))
+    {
+        TRACE("hud: ignoring invalid %s=%s\n", key, s);
+        return;
+    }
+
+    if (g_hud.dialog_cfg_count < HUD_MAX_DIALOGS)
+        g_hud.dialog_cfg[g_hud.dialog_cfg_count++] = c;
+}
+
 void hud_load_config()
 {
     memset(&g_hud, 0, sizeof(g_hud));
@@ -244,6 +272,16 @@ void hud_load_config()
             char key[32] = { 0 };
             _snprintf(key, sizeof(key) - 1, "hud_overlay%d", i + 1);
             hud_parse_overlay(key, g_config.hud_overlay[i]);
+        }
+    }
+
+    for (int i = 0; i < HUD_MAX_DIALOGS; i++)
+    {
+        if (g_config.hud_dialog[i][0])
+        {
+            char key[32] = { 0 };
+            _snprintf(key, sizeof(key) - 1, "hud_dialog%d", i + 1);
+            hud_parse_dialog(key, g_config.hud_dialog[i]);
         }
     }
 
@@ -324,12 +362,13 @@ int hud_update(int width, int height)
 
     BOOL enabled =
         g_hud.scale > 1.01f &&
-        (g_hud.region_cfg_count > 0 || g_hud.overlay_cfg_count > 0) &&
+        hud_configured() &&
         width >= g_hud.min_width &&
         height > 0;
 
     /* Disable mapping while the layout is being rewritten */
     InterlockedExchange(&g_hud.active, FALSE);
+    hud_dialog_set(NULL, 0);
 
     int region_count = 0;
     int overlay_count = 0;
@@ -414,7 +453,7 @@ int hud_update(int width, int height)
 
     InterlockedExchange(&g_hud.width, width);
     InterlockedExchange(&g_hud.height, height);
-    InterlockedExchange(&g_hud.active, enabled && (region_count > 0 || overlay_count > 0));
+    InterlockedExchange(&g_hud.active, enabled && (region_count > 0 || overlay_count > 0 || g_hud.dialog_cfg_count > 0));
 
     hud_log(
         "layout %dx%d scale=%.2f enabled=%d regions=%d overlays=%d",
@@ -518,6 +557,16 @@ int hud_cursor_over_regions(int x, int y)
     return FALSE;
 }
 
+static int hud_in_dst(const HUDREGION* r, float px, float py)
+{
+    return px >= r->dst_l && px < r->dst_r && py >= r->dst_t && py < r->dst_b;
+}
+
+static int hud_in_src(const HUDREGION* r, int x, int y)
+{
+    return x >= r->src_l && x < r->src_r && y >= r->src_t && y < r->src_b;
+}
+
 void hud_display_to_game(int* x, int* y)
 {
     if (!hud_active())
@@ -525,6 +574,17 @@ void hud_display_to_game(int* x, int* y)
 
     float px = *x + 0.5f;
     float py = *y + 0.5f;
+    HUDDIALOG dlg;
+
+    /* An open dialog covers everything else */
+    if (hud_dialog(&dlg) && hud_in_dst(&dlg.rect, px, py))
+    {
+        const HUDREGION* r = &dlg.rect;
+
+        *x = max(r->src_l, min(r->src_r - 1, r->src_l + (int)floorf((px - r->dst_l) / dlg.scale)));
+        *y = max(r->src_t, min(r->src_b - 1, r->src_t + (int)floorf((py - r->dst_t) / dlg.scale)));
+        return;
+    }
 
     /* Later regions are drawn on top, so test them first */
     for (int i = g_hud.region_count - 1; i >= 0; i--)
@@ -543,8 +603,11 @@ void hud_display_to_game(int* x, int* y)
     }
 }
 
-static int hud_in_any_dst(float px, float py)
+static int hud_in_any_dst(const HUDDIALOG* dlg, float px, float py)
 {
+    if (dlg && hud_in_dst(&dlg->rect, px, py))
+        return TRUE;
+
     for (int i = 0; i < g_hud.region_count; i++)
     {
         const HUDREGION* r = &g_hud.regions[i];
@@ -563,6 +626,16 @@ void hud_game_to_display(int* x, int* y)
 
     int w = InterlockedExchangeAdd(&g_hud.width, 0);
     int h = InterlockedExchangeAdd(&g_hud.height, 0);
+
+    HUDDIALOG dlg;
+    int have_dlg = hud_dialog(&dlg);
+
+    if (have_dlg && hud_in_src(&dlg.rect, *x, *y))
+    {
+        *x = max(0, min(w - 1, (int)floorf(dlg.rect.dst_l + (*x + 0.5f - dlg.rect.src_l) * dlg.scale)));
+        *y = max(0, min(h - 1, (int)floorf(dlg.rect.dst_t + (*y + 0.5f - dlg.rect.src_t) * dlg.scale)));
+        return;
+    }
 
     /* A point inside a region's source shows up inside its enlarged copy */
     for (int i = g_hud.region_count - 1; i >= 0; i--)
@@ -586,15 +659,15 @@ void hud_game_to_display(int* x, int* y)
      * position: move it to the nearest point just outside the enlarged region,
      * otherwise reading it back would land inside the HUD and the cursor jumps.
      */
-    if (!hud_in_any_dst(*x + 0.5f, *y + 0.5f))
+    if (!hud_in_any_dst(have_dlg ? &dlg : NULL, *x + 0.5f, *y + 0.5f))
         return;
 
     int best_x = *x, best_y = *y;
     int best_d = INT_MAX;
 
-    for (int i = 0; i < g_hud.region_count; i++)
+    for (int i = have_dlg ? -1 : 0; i < g_hud.region_count; i++)
     {
-        const HUDREGION* r = &g_hud.regions[i];
+        const HUDREGION* r = i < 0 ? &dlg.rect : &g_hud.regions[i];
 
         if (!(*x + 0.5f >= r->dst_l && *x + 0.5f < r->dst_r && *y + 0.5f >= r->dst_t && *y + 0.5f < r->dst_b))
             continue;
@@ -611,7 +684,7 @@ void hud_game_to_display(int* x, int* y)
         {
             int cx = cand[c][0], cy = cand[c][1];
 
-            if (cx < 0 || cy < 0 || cx >= w || cy >= h || hud_in_any_dst(cx + 0.5f, cy + 0.5f))
+            if (cx < 0 || cy < 0 || cx >= w || cy >= h || hud_in_any_dst(have_dlg ? &dlg : NULL, cx + 0.5f, cy + 0.5f))
                 continue;
 
             int d = abs(cx - *x) + abs(cy - *y);
@@ -717,6 +790,17 @@ int hud_point_hidden(int x, int y)
     if (!hud_active())
         return FALSE;
 
+    HUDDIALOG dlg;
+
+    if (hud_dialog(&dlg))
+    {
+        if (hud_in_src(&dlg.rect, x, y))
+            return FALSE;
+
+        if (hud_in_dst(&dlg.rect, x + 0.5f, y + 0.5f))
+            return TRUE;
+    }
+
     for (int i = 0; i < g_hud.region_count; i++)
     {
         const HUDREGION* r = &g_hud.regions[i];
@@ -725,12 +809,12 @@ int hud_point_hidden(int x, int y)
             return FALSE;
     }
 
-    return hud_in_any_dst(x + 0.5f, y + 0.5f);
+    return hud_in_any_dst(NULL, x + 0.5f, y + 0.5f);
 }
 
 /* ---- blit capture ("blit" overlays) ---- */
 
-static CRITICAL_SECTION g_cap_cs;
+static CRITICAL_SECTION g_cap_cs; /* also guards g_dialog */
 static int g_cap_writes;
 
 /* how long captured text stays visible when frames stop redrawing it */
@@ -807,7 +891,8 @@ int hud_capture_blt(
 {
     int consumed = FALSE;
 
-    if (!hud_active())
+    /* sprites of a dialog that sits inside an overlay belong to the dialog */
+    if (!hud_active() || hud_dialog_contains(dst))
         return FALSE;
 
     hud_cap_lock();
@@ -975,7 +1060,7 @@ void hud_capture_text(HDC hdc, const RECT* rc)
         }
     }
 
-    if (!hdc || !rc || !hud_active())
+    if (!hdc || !rc || !hud_active() || hud_dialog_contains(rc))
         return;
 
     GdiFlush();
@@ -1048,13 +1133,13 @@ void hud_capture_text(HDC hdc, const RECT* rc)
     hud_cap_unlock();
 }
 
-int hud_smooth()
+int hud_smooth(float scale)
 {
     if (g_hud.filter >= 0)
         return g_hud.filter > 0;
 
     /* sharp pixels for whole factors (2x, 3x), smooth for in between sizes */
-    return fabsf(g_hud.scale - floorf(g_hud.scale + 0.5f)) > 0.01f;
+    return fabsf(scale - floorf(scale + 0.5f)) > 0.01f;
 }
 
 /* Pixels of the game surface under a piece of GDI text, put back after capturing it. */
@@ -1085,7 +1170,7 @@ static unsigned char* hud_game_dc_bits(HDC hdc, int* pitch)
 
 void* hud_text_save(HDC hdc, const RECT* rc)
 {
-    if (!rc || !hud_active())
+    if (!rc || !hud_active() || hud_dialog_contains(rc))
         return NULL;
 
     /* only text that a "text" overlay fully contains is taken out of the game image */
@@ -1142,7 +1227,462 @@ void hud_text_restore(void* save)
     free(s);
 }
 
+/* ---- open dialogs ---- */
+
+#define HUD_DLG_MIN_W 200       /* smaller frames are buttons and lists */
+#define HUD_DLG_MIN_H 60
+#define HUD_DLG_PATCH 8         /* corner patches contain a square of at least this size */
+#define HUD_DLG_PATCH_MAX 32
+#define HUD_DLG_FRAME_MAX 40    /* max distance from a patch to the outside of the frame */
+#define HUD_DLG_GAP 40          /* the game's cursor may cover this much of a border */
+#define HUD_DLG_MAX_CORNERS 32
+
+/* The image being searched, and which palette indices have the colours of the frame */
+typedef struct HUDSCAN
+{
+    const unsigned char* bits;
+    int pitch, w, h;
+    unsigned char c1[256], c2[256];
+} HUDSCAN;
+
+typedef struct HUDCORNERS
+{
+    int count;
+    POINT pt[HUD_DLG_MAX_CORNERS];
+} HUDCORNERS;
+
+static HUDDIALOG g_dialog;
+static int g_dialog_open;
+
+static int hud_scan_is(const HUDSCAN* s, const unsigned char* lut, int x, int y)
+{
+    return x >= 0 && y >= 0 && x < s->w && y < s->h && lut[s->bits[(size_t)y * s->pitch + x]];
+}
+
+/*
+ * TRUE if (x, y) is the pixel of a corner patch nearest to the middle of the dialog;
+ * (dx, dy) points from there to the outside, eg. (-1, -1) for the top left patch.
+ */
+static int hud_scan_is_corner(const HUDSCAN* s, int x, int y, int dx, int dy)
+{
+    if (hud_scan_is(s, s->c1, x - dx, y) || hud_scan_is(s, s->c1, x, y - dy))
+        return FALSE;
+
+    for (int i = 0; i < HUD_DLG_PATCH; i++)
+    {
+        for (int k = 0; k < HUD_DLG_PATCH; k++)
+        {
+            if (!hud_scan_is(s, s->c1, x + dx * i, y + dy * k))
+                return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+/* Follow the patch at (x, y) to its inner corner and remember it. */
+static void hud_scan_add_corner(const HUDSCAN* s, HUDCORNERS* c, int x, int y, int dx, int dy)
+{
+    for (int i = 0; i < HUD_DLG_PATCH_MAX && hud_scan_is(s, s->c1, x - dx, y); i++)
+        x -= dx;
+
+    for (int i = 0; i < HUD_DLG_PATCH_MAX && hud_scan_is(s, s->c1, x, y - dy); i++)
+        y -= dy;
+
+    for (int i = 0; i < c->count; i++)
+    {
+        if (c->pt[i].x == x && c->pt[i].y == y)
+            return;
+    }
+
+    if (c->count < HUD_DLG_MAX_CORNERS && hud_scan_is_corner(s, x, y, dx, dy))
+    {
+        c->pt[c->count].x = x;
+        c->pt[c->count].y = y;
+        c->count++;
+    }
+}
+
+/* Distance from a patch at (x, y) to the outside of the frame in direction (dx, dy), 0 if there is no frame line. */
+static int hud_scan_frame(const HUDSCAN* s, int x, int y, int dx, int dy)
+{
+    int last = 0;
+
+    for (int d = 1; d <= HUD_DLG_FRAME_MAX; d++)
+    {
+        if (hud_scan_is(s, s->c2, x + dx * d, y + dy * d))
+            last = d;
+        else if (last)
+            break;
+    }
+
+    return last ? last + 2 : 0;
+}
+
+/* Keep the larger of two rectangles, ignoring ones that are too small or off screen. */
+static void hud_scan_keep(const HUDSCAN* s, RECT* best, int l, int t, int r, int b)
+{
+    if (r - l < HUD_DLG_MIN_W || b - t < HUD_DLG_MIN_H || l < 0 || t < 0 || r > s->w || b > s->h)
+        return;
+
+    if ((r - l) * (b - t) > (best->right - best->left) * (best->bottom - best->top))
+        SetRect(best, l, t, r, b);
+}
+
+/* Patches at the inner corners l, t, r, b (one may be covered by the cursor): add the frame around them. */
+static void hud_scan_corner_rect(const HUDSCAN* s, RECT* best, int l, int t, int r, int b)
+{
+    if (r - l < HUD_DLG_PATCH_MAX || b - t < HUD_DLG_MIN_H / 2)
+        return;
+
+    int out_l = 0, out_t = 0, out_r = 0, out_b = 0;
+
+    /* the cursor can cover one spot of an edge, not all of them */
+    for (int i = 1; i <= 3; i++)
+    {
+        int x = l + (r - l) * i / 4;
+        int y = t + (b - t) * i / 4;
+
+        out_l = max(out_l, hud_scan_frame(s, l, y, -1, 0));
+        out_t = max(out_t, hud_scan_frame(s, x, t, 0, -1));
+        out_r = max(out_r, hud_scan_frame(s, r, y, 1, 0));
+        out_b = max(out_b, hud_scan_frame(s, x, b, 0, 1));
+    }
+
+    if (out_l && out_t && out_r && out_b)
+        hud_scan_keep(s, best, l - out_l, t - out_t, r + out_r + 1, b + out_b + 1);
+}
+
+/* "corner" dialogs: patches in at least three corners of a rectangle. */
+static void hud_scan_corners(const HUDSCAN* s, RECT* best)
+{
+    HUDCORNERS tl = { 0 }, tr = { 0 }, bl = { 0 }, br = { 0 };
+
+    /* a patch is larger than the grid, so none can be missed */
+    for (int y = 0; y < s->h; y += HUD_DLG_PATCH)
+    {
+        const unsigned char* row = s->bits + (size_t)y * s->pitch;
+
+        for (int x = 0; x < s->w; x += HUD_DLG_PATCH)
+        {
+            if (!s->c1[row[x]])
+                continue;
+
+            hud_scan_add_corner(s, &tl, x, y, -1, -1);
+            hud_scan_add_corner(s, &tr, x, y, 1, -1);
+            hud_scan_add_corner(s, &bl, x, y, -1, 1);
+            hud_scan_add_corner(s, &br, x, y, 1, 1);
+        }
+    }
+
+    for (int i = 0; i < tl.count; i++)
+    {
+        for (int k = 0; k < br.count; k++)
+        {
+            POINT a = tl.pt[i], b = br.pt[k];
+
+            if (hud_scan_is_corner(s, b.x, a.y, 1, -1) || hud_scan_is_corner(s, a.x, b.y, -1, 1))
+                hud_scan_corner_rect(s, best, a.x, a.y, b.x, b.y);
+        }
+    }
+
+    for (int i = 0; i < tr.count; i++)
+    {
+        for (int k = 0; k < bl.count; k++)
+        {
+            POINT a = tr.pt[i], b = bl.pt[k];
+
+            if (hud_scan_is_corner(s, b.x, a.y, -1, -1) || hud_scan_is_corner(s, a.x, b.y, 1, 1))
+                hud_scan_corner_rect(s, best, b.x, a.y, a.x, b.y);
+        }
+    }
+}
+
+/* Follow a border line from (x, y) to its end, across gaps the size of the cursor. Returns the steps taken. */
+static int hud_scan_line(const HUDSCAN* s, int x, int y, int dx, int dy, int gap)
+{
+    int last = 0;
+
+    for (int d = 1; d - last <= gap + 1; d++)
+    {
+        if (hud_scan_is(s, s->c1, x + dx * d, y + dy * d))
+            last = d;
+    }
+
+    return last;
+}
+
+/* TRUE if most of the `n` pixels from (x, y) have the border colour. */
+static int hud_scan_covered(const HUDSCAN* s, int x, int y, int dx, int dy, int n)
+{
+    int hits = 0;
+
+    for (int d = 0; d < n; d++)
+        hits += hud_scan_is(s, s->c1, x + dx * d, y + dy * d);
+
+    return hits >= n - HUD_DLG_GAP && hits * 2 > n;
+}
+
+/* "border" dialogs: search for left edges and follow the lines around the rectangle. */
+static void hud_scan_borders(const HUDSCAN* s, RECT* best)
+{
+    for (int y = HUD_DLG_MIN_H / 4; y < s->h; y += HUD_DLG_MIN_H / 2)
+    {
+        const unsigned char* row = s->bits + (size_t)y * s->pitch;
+
+        for (int x = 0; x + HUD_DLG_MIN_W <= s->w; x++)
+        {
+            if (!s->c1[row[x]] || !s->c2[row[x + 2]] || s->c1[row[x + 1]])
+                continue;
+
+            /* first allow for the cursor, then without (in case a line continues by chance) */
+            for (int gap = HUD_DLG_GAP; gap >= 0; gap -= HUD_DLG_GAP)
+            {
+                int t = y - hud_scan_line(s, x, y, 0, -1, gap);
+                int b = y + hud_scan_line(s, x, y, 0, 1, gap);
+                int r = x + max(hud_scan_line(s, x, t, 1, 0, gap), hud_scan_line(s, x, b, 1, 0, gap));
+
+                if (r - x < HUD_DLG_MIN_W || b - t < HUD_DLG_MIN_H)
+                    continue;
+
+                if (hud_scan_covered(s, x, t, 0, 1, b - t + 1) &&
+                    hud_scan_covered(s, r, t, 0, 1, b - t + 1) &&
+                    hud_scan_covered(s, x, t, 1, 0, r - x + 1) &&
+                    hud_scan_covered(s, x, b, 1, 0, r - x + 1))
+                {
+                    hud_scan_keep(s, best, x, t, r + 1, b + 1);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/* Lay out the enlarged copy of the dialog at rc, or forget the dialog if NULL. */
+static void hud_dialog_set(const RECT* rc, int radius)
+{
+    HUDDIALOG d = { 0 };
+
+    if (rc)
+    {
+        float w = (float)(rc->right - rc->left);
+        float h = (float)(rc->bottom - rc->top);
+        float screen_w = (float)InterlockedExchangeAdd(&g_hud.width, 0);
+        float screen_h = (float)InterlockedExchangeAdd(&g_hud.height, 0);
+
+        d.scale = min(g_hud.scale, min(screen_w / w, screen_h / h));
+
+        d.radius = min(radius, min(rc->right - rc->left, rc->bottom - rc->top) / 2);
+
+        d.rect.src_l = rc->left;
+        d.rect.src_t = rc->top;
+        d.rect.src_r = rc->right;
+        d.rect.src_b = rc->bottom;
+        d.rect.ax = (rc->left + rc->right) / 2.0f;
+        d.rect.ay = (rc->top + rc->bottom) / 2.0f;
+
+        w *= d.scale;
+        h *= d.scale;
+
+        /* whole pixels keep the text sharp */
+        d.rect.dst_l = floorf(max(0.0f, min(screen_w - w, d.rect.ax - w / 2.0f)));
+        d.rect.dst_t = floorf(max(0.0f, min(screen_h - h, d.rect.ay - h / 2.0f)));
+        d.rect.dst_r = d.rect.dst_l + w;
+        d.rect.dst_b = d.rect.dst_t + h;
+    }
+
+    hud_cap_lock();
+
+    int changed = g_dialog_open != (rc != NULL) || memcmp(&g_dialog, &d, sizeof(d)) != 0;
+
+    g_dialog = d;
+    g_dialog_open = rc != NULL;
+
+    hud_cap_unlock();
+
+    if (changed && rc)
+    {
+        hud_log(
+            "dialog src=(%ld,%ld)-(%ld,%ld) dst=(%.0f,%.0f)-(%.0f,%.0f) scale=%.2f",
+            rc->left, rc->top, rc->right, rc->bottom,
+            d.rect.dst_l, d.rect.dst_t, d.rect.dst_r, d.rect.dst_b, d.scale);
+    }
+    else if (changed)
+    {
+        hud_log("dialog closed");
+    }
+}
+
+void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
+{
+    if (!g_hud.dialog_cfg_count)
+        return;
+
+    RECT best = { 0 };
+    int radius = 0;
+
+    if (hud_active() && bits && pal)
+    {
+        HUDSCAN s = { bits, pitch, (int)g_ddraw.width, (int)g_ddraw.height };
+
+        for (int i = 0; i < g_hud.dialog_cfg_count; i++)
+        {
+            const HUDDIALOGCFG* c = &g_hud.dialog_cfg[i];
+            RECT prev = best;
+
+            for (int k = 0; k < 256; k++)
+            {
+                unsigned int rgb = ((unsigned int)pal[k].rgbRed << 16) | ((unsigned int)pal[k].rgbGreen << 8) | pal[k].rgbBlue;
+
+                s.c1[k] = rgb == c->color;
+                s.c2[k] = rgb == c->color2;
+            }
+
+            if (c->border)
+                hud_scan_borders(&s, &best);
+            else
+                hud_scan_corners(&s, &best);
+
+            if (!EqualRect(&prev, &best))
+                radius = c->radius;
+        }
+    }
+
+    hud_dialog_set(IsRectEmpty(&best) ? NULL : &best, radius);
+}
+
+int hud_dialog(HUDDIALOG* out)
+{
+    if (!g_hud.dialog_cfg_count || !hud_active())
+        return FALSE;
+
+    hud_cap_lock();
+
+    int open = g_dialog_open;
+    *out = g_dialog;
+
+    hud_cap_unlock();
+
+    return open;
+}
+
+/* Edit controls moved onto the enlarged dialog */
+#define HUD_MAX_EDITS 4
+
+static struct
+{
+    HWND hwnd;
+    RECT rc;            /* original position in the game window */
+    HFONT old_font;
+    HFONT font;
+} g_edits[HUD_MAX_EDITS];
+
+static void hud_edit_place(HWND hwnd, const RECT* rc, HFONT font)
+{
+    SendMessageA(hwnd, WM_SETFONT, (WPARAM)font, FALSE);
+
+    real_SetWindowPos(
+        hwnd, NULL, rc->left, rc->top, rc->right - rc->left, rc->bottom - rc->top, SWP_NOZORDER | SWP_NOACTIVATE);
+
+    InvalidateRect(hwnd, NULL, TRUE);
+}
+
+void hud_dialog_sync_edits()
+{
+    static HUDDIALOG last;
+    static int count;
+    static DWORD last_tick;
+
+    if (!g_hud.dialog_cfg_count || !g_ddraw.hwnd ||
+        GetWindowThreadProcessId(g_ddraw.hwnd, NULL) != GetCurrentThreadId())
+    {
+        return;
+    }
+
+    /* edit controls are not stretched with the game image, so neither is the HUD while one exists */
+    HUDDIALOG d = { 0 };
+    BOOL open =
+        hud_dialog(&d) &&
+        g_ddraw.render.viewport.width == (int)g_ddraw.width && g_ddraw.render.viewport.height == (int)g_ddraw.height;
+
+    if (count && (!open || memcmp(&d, &last, sizeof(d)) != 0))
+    {
+        while (count)
+        {
+            count--;
+
+            if (IsWindow(g_edits[count].hwnd))
+                hud_edit_place(g_edits[count].hwnd, &g_edits[count].rc, g_edits[count].old_font);
+
+            DeleteObject(g_edits[count].font);
+        }
+    }
+
+    last = d;
+
+    /* the dialog creates its controls about when it opens: keep looking, but not for every message */
+    DWORD now = timeGetTime();
+
+    if (!open || now - last_tick < 50)
+        return;
+
+    last_tick = now;
+
+    for (HWND hwnd = NULL; count < HUD_MAX_EDITS && (hwnd = FindWindowExA(g_ddraw.hwnd, hwnd, "Edit", NULL)); )
+    {
+        RECT rc;
+        LOGFONTA lf;
+        BOOL known = FALSE;
+
+        for (int i = 0; i < count; i++)
+            known |= g_edits[i].hwnd == hwnd;
+
+        if (known || !IsWindowVisible(hwnd) || !real_GetWindowRect(hwnd, &rc))
+            continue;
+
+        real_MapWindowPoints(HWND_DESKTOP, g_ddraw.hwnd, (LPPOINT)&rc, 2);
+
+        if (!hud_dialog_contains(&rc))
+            continue;
+
+        HFONT old_font = (HFONT)SendMessageA(hwnd, WM_GETFONT, 0, 0);
+
+        if (!GetObjectA(old_font ? old_font : GetStockObject(SYSTEM_FONT), sizeof(lf), &lf))
+            continue;
+
+        lf.lfHeight = (LONG)(lf.lfHeight * d.scale);
+        lf.lfWidth = (LONG)(lf.lfWidth * d.scale);
+
+        RECT dst = {
+            (LONG)(d.rect.dst_l + (rc.left - d.rect.src_l) * d.scale),
+            (LONG)(d.rect.dst_t + (rc.top - d.rect.src_t) * d.scale),
+            (LONG)(d.rect.dst_l + (rc.right - d.rect.src_l) * d.scale),
+            (LONG)(d.rect.dst_t + (rc.bottom - d.rect.src_t) * d.scale) };
+
+        g_edits[count].hwnd = hwnd;
+        g_edits[count].rc = rc;
+        g_edits[count].old_font = old_font;
+        g_edits[count].font = CreateFontIndirectA(&lf);
+
+        hud_edit_place(hwnd, &dst, g_edits[count].font);
+        count++;
+
+        hud_log("dialog edit (%ld,%ld)-(%ld,%ld) -> (%ld,%ld)-(%ld,%ld)", rc.left, rc.top, rc.right, rc.bottom, dst.left, dst.top, dst.right, dst.bottom);
+    }
+}
+
+/* TRUE if rc lies inside the open dialog (in the game image). */
+static int hud_dialog_contains(const RECT* rc)
+{
+    HUDDIALOG d;
+
+    return
+        hud_dialog(&d) &&
+        rc->left >= d.rect.src_l && rc->top >= d.rect.src_t &&
+        rc->right <= d.rect.src_r && rc->bottom <= d.rect.src_b;
+}
+
 int hud_configured()
 {
-    return g_hud.region_cfg_count > 0 || g_hud.overlay_cfg_count > 0;
+    return g_hud.region_cfg_count > 0 || g_hud.overlay_cfg_count > 0 || g_hud.dialog_cfg_count > 0;
 }

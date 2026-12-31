@@ -53,6 +53,20 @@
  *
  *   hud_cursor=left,top,right,bottom,RRGGBB[|RRGGBB...]
  *
+ * Dialogs: windows the game opens over the world (menu, objectives, options...)
+ * at a size and position of their own. They are found in the game image by their
+ * frame, drawn enlarged around their centre (moved and shrunk as needed to stay on
+ * screen) on top of everything else, and mouse input is remapped like for regions.
+ * Only the largest one found is used. 8-bit games only.
+ *
+ *   hud_dialog1=corner,RRGGBB,RRGGBB[,radius]
+ *     a solid patch of the first colour in every corner, inside a frame line of the
+ *     second colour, which has a 2 px border around it
+ *   hud_dialog1=border,RRGGBB,RRGGBB[,radius]
+ *     a 1 px rectangle of the first colour with another one of the second colour
+ *     2 px further inside
+ *     radius: size of rounded corners in pixels, left out of the enlarged copy (default 0)
+ *
  * Coordinates are game pixels:
  *   left/top    : negative values count from the right/bottom edge (width + v)
  *   right/bottom: zero or negative values count from the right/bottom edge (width + v)
@@ -64,6 +78,7 @@
 #define HUD_MAX_REGIONS 8
 #define HUD_MAX_OVERLAYS 8
 #define HUD_MAX_OVERLAY_COLORS 16
+#define HUD_MAX_DIALOGS 4
 
 typedef struct HUDREGION
 {
@@ -74,6 +89,15 @@ typedef struct HUDREGION
     /* anchor point in game pixels (before moving) */
     float ax, ay;
 } HUDREGION;
+
+typedef struct HUDDIALOG
+{
+    HUDREGION rect;
+    /* hud_scale, or less if the enlarged dialog would not fit the screen */
+    float scale;
+    /* rounded corners, in game pixels before scaling */
+    int radius;
+} HUDDIALOG;
 
 typedef struct HUDCURSOR
 {
@@ -108,11 +132,27 @@ int hud_active();
 
 float hud_scale();
 
-/* TRUE if any HUD region or overlay is configured (whether or not it applies right now). */
+/*
+ * Look for an open dialog in the full-size 8-bit game image. Called by the renderer
+ * for the frame it is about to draw.
+ */
+void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal);
+
+/* The dialog found by the last hud_dialog_update. Returns FALSE if none is open. */
+int hud_dialog(HUDDIALOG* out);
+
+/*
+ * Text inputs of a dialog are real edit controls on top of the game window: move them
+ * to where the enlarged dialog shows them, and back when it closes. Called for every
+ * frame the game presents, only does something on the thread that owns its window.
+ */
+void hud_dialog_sync_edits();
+
+/* TRUE if any HUD region, overlay or dialog is configured (whether or not it applies right now). */
 int hud_configured();
 
-/* TRUE if the enlarged HUD should be filtered smoothly (hud_filter, or auto for non whole factors). */
-int hud_smooth();
+/* TRUE if something enlarged by `scale` should be filtered smoothly (hud_filter, or auto for non whole factors). */
+int hud_smooth(float scale);
 
 int hud_region_count();
 const HUDREGION* hud_region(int i);

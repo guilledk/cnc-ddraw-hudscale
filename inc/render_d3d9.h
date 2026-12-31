@@ -26,9 +26,15 @@ typedef struct D3D9RENDERER
     int hud_overlay_tex_w[8];
     int hud_overlay_tex_h[8];
     BOOL hud_overlay_visible[8];
+    BOOL hud_dialog_visible;
+    float hud_dialog_scale;
+    CUSTOMVERTEX hud_dialog_fan[12];
     IDirect3DTexture9* hud_cursor_tex;
     BOOL hud_cursor_visible;
     RECT hud_cursor_rect;
+    float hud_cursor_dst_x;
+    float hud_cursor_dst_y;
+    float hud_cursor_scale;
     IDirect3DTexture9* surface_tex[D3D9_TEXTURE_COUNT];
     IDirect3DTexture9* palette_tex[D3D9_TEXTURE_COUNT];
     IDirect3DPixelShader9* pixel_shader;

@@ -10,8 +10,9 @@ map view and enlarges only the interface:
 - the bottom bar: command buttons, unit info, resources, minimap and menu buttons
 - help text and player scores just above the bar
 - chat and game messages in the top left
+- dialogs: the game menu, objectives, options, chat, diplomacy, confirmations
 
-Clicks on the enlarged bar are mapped back to the original buttons.
+Clicks on the enlarged bar and dialogs are mapped back to the original buttons.
 
 | Game resolution | Default HUD size |
 |---|---|
@@ -65,10 +66,10 @@ These go in the `[battlegrounds_x2]` section of `ddraw.ini`.
 The log contains folder paths from your computer, which can include your user name.
 Check it before you share it.
 
-The `hud_region`, `hud_overlay` and `hud_cursor` lines describe where the interface is
-on screen. They are measured for Expanding Fronts, and you shouldn't need to change
-them. The format is documented in [inc/hud.h](inc/hud.h), in case you want to try
-another game.
+The `hud_region`, `hud_overlay`, `hud_dialog` and `hud_cursor` lines describe where the
+interface is on screen and how to recognize it. They are measured for Expanding Fronts,
+and you shouldn't need to change them. The format is documented in
+[inc/hud.h](inc/hud.h), in case you want to try another game.
 
 ## Uninstall
 
@@ -89,6 +90,8 @@ both files and remove the Steam launch option.
 - The included layout is for Expanding Fronts (`battlegrounds_x2.exe`) only, not the
   original game or Clone Campaigns.
 - The enlarged bar covers more of the map than the original one.
+- Full-screen pages opened during a game (save, load, hotkeys, technology tree) are not
+  dialogs and are not enlarged as a whole.
 
 ## Build
 

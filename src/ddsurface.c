@@ -117,7 +117,10 @@ HRESULT dds_Blt(
     }
 
     if (This == g_ddraw.primary && lpDDSrcSurface && lpDDSrcSurface->width == This->width && lpDDSrcSurface->height == This->height)
+    {
         hud_capture_present((const unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch);
+        hud_dialog_sync_edits();
+    }
 
     if (g_config.hud_debug && This == g_ddraw.primary)
     {
