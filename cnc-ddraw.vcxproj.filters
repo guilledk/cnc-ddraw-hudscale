@@ -78,6 +78,9 @@
     <ClCompile Include="src\hook.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\hud.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\IDirectDraw\IDirectDraw.c">
       <Filter>Source Files\IDirectDraw</Filter>
     </ClCompile>
@@ -192,6 +195,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="inc\hook.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="inc\hud.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="inc\IDirectDraw.h">

@@ -87,6 +87,17 @@ void cfg_load()
         GET_STRING(key, "", g_config.hud_overlay[i], sizeof(g_config.hud_overlay[i]));
     }
 
+    for (int i = 0; i < 4; i++)
+    {
+        char key[32] = { 0 };
+        _snprintf(key, sizeof(key) - 1, "hud_dialog%d", i + 1);
+        GET_STRING(key, "", g_config.hud_dialog[i], sizeof(g_config.hud_dialog[i]));
+    }
+
+    GET_STRING("hud_page", "", g_config.hud_page, sizeof(g_config.hud_page));
+    GET_STRING("hud_form", "", g_config.hud_form, sizeof(g_config.hud_form));
+    GET_STRING("hud_box", "", g_config.hud_box, sizeof(g_config.hud_box));
+
     hud_load_config();
 
     /* Compatibility settings */

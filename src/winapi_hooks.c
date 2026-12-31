@@ -28,15 +28,6 @@
 
 BOOL WINAPI fake_GetCursorPos(LPPOINT lpPoint)
 {
-    if (g_config.hud_debug)
-    {
-        static LONG calls;
-        LONG n = InterlockedIncrement(&calls);
-
-        if (n <= 5 || n % 500 == 0)
-            hud_log("GetCursorPos entry #%ld ref=%d hwnd=%p width=%lu locked=%d tid=%lu", n, g_ddraw.ref ? 1 : 0, (void*)g_ddraw.hwnd, (unsigned long)g_ddraw.width, g_mouse_locked, GetCurrentThreadId());
-    }
-
     if (!g_ddraw.ref || !g_ddraw.hwnd || !g_ddraw.width)
         return real_GetCursorPos(lpPoint);
 
@@ -88,28 +79,6 @@ BOOL WINAPI fake_GetCursorPos(LPPOINT lpPoint)
         }
 
         hud_display_to_game(&x, &y);
-
-        if (g_config.hud_debug)
-        {
-            static int last_x = -1, last_y = -1, last_px = -1, last_py = -1;
-            static DWORD last_tick;
-            DWORD tick = GetTickCount();
-
-            if (abs(x - last_x) + abs(y - last_y) > 150 || tick - last_tick > 1000)
-            {
-                hud_log(
-                    "GetCursorPos screen=(%ld,%ld) client=(%ld,%ld) -> game=(%d,%d) prev_game=(%d,%d) prev_client=(%d,%d) size=%dx%d vp=%d,%d %dx%d unscale=%.4f,%.4f",
-                    realpt.x, realpt.y, pt.x, pt.y, x, y, last_x, last_y, last_px, last_py,
-                    g_ddraw.width, g_ddraw.height,
-                    g_ddraw.render.viewport.x, g_ddraw.render.viewport.y,
-                    g_ddraw.render.viewport.width, g_ddraw.render.viewport.height,
-                    g_ddraw.mouse.unscale_x, g_ddraw.mouse.unscale_y);
-
-                last_tick = tick;
-            }
-
-            last_x = x; last_y = y; last_px = pt.x; last_py = pt.y;
-        }
 
         InterlockedExchange((LONG*)&g_ddraw.cursor.x, x);
         InterlockedExchange((LONG*)&g_ddraw.cursor.y, y);
@@ -446,8 +415,14 @@ BOOL WINAPI fake_MoveWindow(HWND hWnd, int X, int Y, int nWidth, int nHeight, BO
                 g_ddraw.textbox.x = X;
                 g_ddraw.textbox.y = Y;
 
-                X = (int)(g_ddraw.render.viewport.x + (X * g_ddraw.render.scale_w));
-                Y = (int)(g_ddraw.render.viewport.y + (Y * g_ddraw.render.scale_h));
+                X = hud_edit_x(g_ddraw.hwnd, X);
+
+                /* one that the HUD draws stays in game pixels */
+                if (X == g_ddraw.textbox.x)
+                {
+                    X = (int)(g_ddraw.render.viewport.x + (X * g_ddraw.render.scale_w));
+                    Y = (int)(g_ddraw.render.viewport.y + (Y * g_ddraw.render.scale_h));
+                }
             }
         }
     }
@@ -814,17 +789,6 @@ void HandleMessage(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMa
             lpMsg->pt.y = y;
 
             hud_note_converted(lpMsg->message, lpMsg->lParam, (LONG)lpMsg->time);
-
-            if (g_config.hud_debug && LOWORD(lpMsg->message) == WM_MOUSEMOVE)
-            {
-                static int last_x = -1, last_y = -1;
-
-                if (abs(x - last_x) + abs(y - last_y) > 150)
-                    hud_log("PeekMessage WM_MOUSEMOVE -> game=(%d,%d) prev_game=(%d,%d) size=%dx%d", x, y, last_x, last_y, g_ddraw.width, g_ddraw.height);
-
-                last_x = x;
-                last_y = y;
-            }
 
             break;
         }
@@ -2219,6 +2183,13 @@ HWND WINAPI fake_CreateWindowExA(
         {
             nHeight = min(nHeight, 16384);
         }
+    }
+
+    /* Text input of an enlarged dialog */
+    if (HIWORD(lpClassName) && _strcmpi(lpClassName, "edit") == 0 &&
+        g_ddraw.ref && g_ddraw.hwnd && (dwStyle & WS_CHILD))
+    {
+        X = hud_edit_x(hWndParent, X);
     }
 
     HWND hwnd = real_CreateWindowExA(

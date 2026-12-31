@@ -54,6 +54,7 @@
     <ClCompile Include="src\keyboard.c" />
     <ClCompile Include="src\utils.c" />
     <ClCompile Include="src\hook.c" />
+    <ClCompile Include="src\hud.c" />
     <ClCompile Include="src\IDirectDraw\IDirectDraw.c" />
     <ClCompile Include="src\IDirectDraw\IDirectDrawClipper.c" />
     <ClCompile Include="src\IDirectDraw\IDirectDrawPalette.c" />
@@ -94,6 +95,7 @@
     <ClInclude Include="inc\patch.h" />
     <ClInclude Include="inc\utils.h" />
     <ClInclude Include="inc\hook.h" />
+    <ClInclude Include="inc\hud.h" />
     <ClInclude Include="inc\IDirectDraw.h" />
     <ClInclude Include="inc\IDirectDrawClipper.h" />
     <ClInclude Include="inc\IDirectDrawPalette.h" />

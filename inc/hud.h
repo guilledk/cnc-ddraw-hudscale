@@ -32,10 +32,6 @@
  *     dx/dy may end in "x" to mean "times (scale - 1)", eg. -250x moves up by the
  *     extra height a 250 px tall bar gets when enlarged
  *     mode: always - draw every frame
- *           hover  - draw only while the cursor is over a HUD region
- *           stack  - draw every frame, but only the block of right-aligned text
- *                    lines resting on the bottom edge (drops stray copies the
- *                    game leaves behind when scrolling, eg. score trails)
  *           blit   - draw only the colour-keyed sprites (text, icons) the game
  *                    blitted into the rect during the last frame, ignoring
  *                    whatever else is in the rect; colours may be * (any)
@@ -53,6 +49,43 @@
  *
  *   hud_cursor=left,top,right,bottom,RRGGBB[|RRGGBB...]
  *
+ * Dialogs: windows the game opens over the world (menu, objectives, options...)
+ * at a size and position of their own. They are found in the game image by their
+ * frame, drawn enlarged around their centre (moved and shrunk as needed to stay on
+ * screen) on top of everything else, and mouse input is remapped like for regions.
+ * Only the largest one found is used. 8-bit games only.
+ *
+ *   hud_dialog1=corner,RRGGBB,RRGGBB[,radius]
+ *     a solid patch of the first colour in every corner, inside a frame line of the
+ *     second colour, which has a 2 px border around it
+ *   hud_dialog1=border,RRGGBB,RRGGBB[,radius]
+ *     a 1 px rectangle of the first colour with another one of the second colour
+ *     2 px further inside
+ *     radius: size of rounded corners in pixels, left out of the enlarged copy (default 0)
+ *
+ * Page: a full-screen page showing a strip as wide as the screen (eg. a technology
+ * tree), with a row of buttons at the bottom right of the screen. While it is open the
+ * strip and the buttons are enlarged to fill the screen instead of the regions and
+ * overlays. The strip is then wider than the screen: the view follows the mouse sideways.
+ *
+ *   hud_page=RRGGBB,footer
+ *     colour of the solid lines along the top and bottom of the strip, and the height
+ *     of the button row in pixels
+ *
+ * Form: a page that the game stretches to the whole screen, but not its text (eg. to save
+ * a game). While it is open its labels and the contents of its buttons, text inputs and
+ * lists are enlarged in place, instead of the regions and overlays. The view of a list that does not fit
+ * follows the mouse once that is in the lower half.
+ *
+ *   hud_form=RRGGBB,RRGGBB
+ *     colour of the outline of all controls, and of the second line that only buttons have
+ *
+ * Box: a page of a fixed size in the centre of a black screen (eg. to set hotkeys). It is
+ * enlarged around its centre.
+ *
+ *   hud_box=width,height
+ *     size of the page in pixels
+ *
  * Coordinates are game pixels:
  *   left/top    : negative values count from the right/bottom edge (width + v)
  *   right/bottom: zero or negative values count from the right/bottom edge (width + v)
@@ -64,6 +97,7 @@
 #define HUD_MAX_REGIONS 8
 #define HUD_MAX_OVERLAYS 8
 #define HUD_MAX_OVERLAY_COLORS 16
+#define HUD_MAX_DIALOGS 4
 
 typedef struct HUDREGION
 {
@@ -71,9 +105,15 @@ typedef struct HUDREGION
     int src_l, src_t, src_r, src_b;
     /* destination rectangle in game pixels after scaling (and moving) */
     float dst_l, dst_t, dst_r, dst_b;
-    /* anchor point in game pixels (before moving) */
-    float ax, ay;
+    float scale;
 } HUDREGION;
+
+typedef struct HUDDIALOG
+{
+    HUDREGION rect;
+    /* rounded corners, in game pixels before scaling */
+    int radius;
+} HUDDIALOG;
 
 typedef struct HUDCURSOR
 {
@@ -86,9 +126,6 @@ typedef struct HUDCURSOR
 typedef struct HUDOVERLAY
 {
     HUDREGION rect;
-    int hover_only;
-    /* keep only a right-aligned block of text lines resting on the bottom edge */
-    int stack;
     /* draw the sprites the game blitted into the rect this frame instead of its pixels */
     int blit;
     /* draw only (key colour) pixels inside text the game drew with GDI into the rect this frame */
@@ -108,14 +145,55 @@ int hud_active();
 
 float hud_scale();
 
-/* TRUE if any HUD region or overlay is configured (whether or not it applies right now). */
+/*
+ * Look for an open page or dialog in the full-size 8-bit game image. Called by the renderer
+ * for the frame it is about to draw.
+ */
+void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal);
+
+/* The dialog found by the last hud_dialog_update. Returns FALSE if none is open. */
+int hud_dialog(HUDDIALOG* out);
+
+/*
+ * Everything that is enlarged right now, later parts are on top: the regions, or instead of
+ * them the parts of an open page or form, and then an open dialog.
+ */
+#define HUD_MAX_PAGE_PARTS 24
+
+typedef struct HUDVIEW
+{
+    int page;       /* TRUE if the parts are those of a page, which also replaces the overlays */
+    int dialog;     /* TRUE if the last part is a dialog */
+    int radius;     /* rounded corners of the dialog, in game pixels before scaling */
+    int count;
+    HUDREGION parts[HUD_MAX_PAGE_PARTS + 1];
+} HUDVIEW;
+
+void hud_view(HUDVIEW* out);
+
+/*
+ * Text inputs of a dialog are real edit controls on top of the game window, which would be
+ * neither enlarged nor below the cursor, and make Wine blank the screen when they come and
+ * go. They are kept outside of the window and drawn into the game image instead, so that
+ * they are part of the dialog.
+ *
+ * hud_edits_draw adds them to an image the game is about to present and hud_edits_undraw
+ * takes them out again afterwards, if it returned TRUE.
+ */
+int hud_edits_draw(unsigned char* bits, int pitch);
+void hud_edits_undraw(unsigned char* bits, int pitch);
+
+/* Where to create an edit control that the game wants at x, so that it is never seen on its own. */
+int hud_edit_x(HWND parent, int x);
+
+/* Mouse input (game pixels) for the hidden edit controls. Returns TRUE if one of them used it. */
+int hud_edit_mouse(UINT msg, WPARAM wparam, int x, int y);
+
+/* TRUE if any HUD region, overlay or dialog is configured (whether or not it applies right now). */
 int hud_configured();
 
-/* TRUE if the enlarged HUD should be filtered smoothly (hud_filter, or auto for non whole factors). */
-int hud_smooth();
-
-int hud_region_count();
-const HUDREGION* hud_region(int i);
+/* TRUE if something enlarged by `scale` should be filtered smoothly (hud_filter, or auto for non whole factors). */
+int hud_smooth(float scale);
 
 const HUDCURSOR* hud_cursor();
 

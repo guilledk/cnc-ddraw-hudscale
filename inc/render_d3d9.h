@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d9.h>
+#include "hud.h"
 
 #define D3D9_TEXTURE_COUNT 2
 
@@ -17,11 +18,9 @@ typedef struct D3D9RENDERER
     LPDIRECT3D9 instance;
     LPDIRECT3DDEVICE9 device;
     LPDIRECT3DVERTEXBUFFER9 vertex_buf;
-    LPDIRECT3DVERTEXBUFFER9 hud_vertex_buf;
-    int hud_vertex_count;
-    int hud_overlay_vertex_start;
+    BOOL hud_layout_valid;
+    HUDVIEW hud_view;
     int hud_overlay_count;
-    RECT hud_viewport;
     IDirect3DTexture9* hud_overlay_tex[8];
     int hud_overlay_tex_w[8];
     int hud_overlay_tex_h[8];
@@ -29,6 +28,9 @@ typedef struct D3D9RENDERER
     IDirect3DTexture9* hud_cursor_tex;
     BOOL hud_cursor_visible;
     RECT hud_cursor_rect;
+    float hud_cursor_dst_x;
+    float hud_cursor_dst_y;
+    float hud_cursor_scale;
     IDirect3DTexture9* surface_tex[D3D9_TEXTURE_COUNT];
     IDirect3DTexture9* palette_tex[D3D9_TEXTURE_COUNT];
     IDirect3DPixelShader9* pixel_shader;

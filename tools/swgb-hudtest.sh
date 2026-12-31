@@ -2,14 +2,16 @@
 # Scripted HUD-scaling regression run on top of tools/swgb-harness.sh.
 # Builds nothing: run `nix-shell --run make` first. Writes images + summary to $OUT.
 #
-#   OUT=/tmp/hudtest HARNESS_VK='*lvp*' tools/swgb-hudtest.sh
+#   OUT=/tmp/hudtest SANDBOX=~/swgb-sandbox HARNESS_VK='*lvp*' tools/swgb-hudtest.sh
+#
+# Only at 3840x2160. See swgb-harness.sh for the other settings.
 set -uo pipefail
 
 H="$(dirname "$0")/swgb-harness.sh"
 OUT="${OUT:-/tmp/swgb-harness}"
 export OUT
-GAME_DIR="$HOME/.local/share/Steam/steamapps/common/STAR WARS - Galactic Battlegrounds Saga/Game"
-LOG="$GAME_DIR/hud_debug.log"
+STEAMAPPS="${STEAMAPPS:-$HOME/.local/share/Steam/steamapps}"
+LOG="${SANDBOX:-$STEAMAPPS/common/STAR WARS - Galactic Battlegrounds Saga}/Game/hud_debug.log"
 FAIL=0
 
 pass() { echo "PASS $*"; }
