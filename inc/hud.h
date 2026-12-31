@@ -77,12 +77,18 @@
  *     of the button row in pixels
  *
  * Form: a page that the game stretches to the whole screen, but not its text (eg. to save
- * a game). While it is open the contents of its buttons, text inputs and lists are enlarged
- * in place, instead of the regions and overlays. The view of a list that does not fit
+ * a game). While it is open its labels and the contents of its buttons, text inputs and
+ * lists are enlarged in place, instead of the regions and overlays. The view of a list that does not fit
  * follows the mouse once that is in the lower half.
  *
  *   hud_form=RRGGBB,RRGGBB
  *     colour of the outline of all controls, and of the second line that only buttons have
+ *
+ * Box: a page of a fixed size in the centre of a black screen (eg. to set hotkeys). It is
+ * enlarged around its centre.
+ *
+ *   hud_box=width,height
+ *     size of the page in pixels
  *
  * Coordinates are game pixels:
  *   left/top    : negative values count from the right/bottom edge (width + v)
@@ -162,7 +168,7 @@ int hud_dialog(HUDDIALOG* out);
  * The enlarged parts of the open page or form, later ones are on top, without those that
  * are behind a dialog. Returns FALSE if no page or form is open.
  */
-#define HUD_MAX_PAGE_PARTS 12
+#define HUD_MAX_PAGE_PARTS 24
 
 typedef struct HUDPAGE
 {

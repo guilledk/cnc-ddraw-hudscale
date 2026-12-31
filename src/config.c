@@ -96,6 +96,7 @@ void cfg_load()
 
     GET_STRING("hud_page", "", g_config.hud_page, sizeof(g_config.hud_page));
     GET_STRING("hud_form", "", g_config.hud_form, sizeof(g_config.hud_form));
+    GET_STRING("hud_box", "", g_config.hud_box, sizeof(g_config.hud_box));
 
     hud_load_config();
 

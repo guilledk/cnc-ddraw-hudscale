@@ -67,6 +67,7 @@ static struct
     int page_footer;        /* 0 = no page configured */
     BOOL form;
     unsigned int form_color, form_color2;
+    int box_w, box_h;       /* 0 = no box configured */
 
     /* computed for the current resolution */
     volatile LONG width;
@@ -82,6 +83,8 @@ static void hud_cap_resize();
 static void hud_dialog_set(const RECT* rc, int radius);
 static int hud_dialog_contains(const RECT* rc);
 static void hud_page_close();
+static int hud_page_configured();
+static void hud_label_add(const unsigned char* bits, int pitch, const RECT* rc);
 static int hud_page_is_open();
 static int hud_page_on_surface(const unsigned char* bits, int pitch);
 static volatile LONG g_mouse_display_x;
@@ -310,6 +313,13 @@ void hud_load_config()
             TRACE("hud: ignoring invalid hud_form=%s\n", g_config.hud_form);
     }
 
+    if (g_config.hud_box[0] &&
+        (sscanf(g_config.hud_box, " %d , %d", &g_hud.box_w, &g_hud.box_h) != 2 || g_hud.box_w <= 0 || g_hud.box_h <= 0))
+    {
+        TRACE("hud: ignoring invalid hud_box=%s\n", g_config.hud_box);
+        g_hud.box_w = 0;
+    }
+
     if (g_config.hud_cursor[0])
     {
         char colors[128] = { 0 };
@@ -479,7 +489,7 @@ int hud_update(int width, int height)
 
     InterlockedExchange(&g_hud.width, width);
     InterlockedExchange(&g_hud.height, height);
-    InterlockedExchange(&g_hud.active, enabled && (region_count > 0 || overlay_count > 0 || g_hud.dialog_cfg_count > 0 || g_hud.page_footer > 0 || g_hud.form));
+    InterlockedExchange(&g_hud.active, enabled && (region_count > 0 || overlay_count > 0 || g_hud.dialog_cfg_count > 0 || hud_page_configured()));
 
     hud_log(
         "layout %dx%d scale=%.2f enabled=%d regions=%d overlays=%d",
@@ -1149,6 +1159,9 @@ void hud_capture_text(HDC hdc, const RECT* rc)
     if (ds.dsBm.bmBitsPixel != 8 || w != (int)g_ddraw.width || h < (int)g_ddraw.height)
         return;
 
+    if (g_hud.form)
+        hud_label_add(ds.dsBm.bmBits, ds.dsBm.bmWidthBytes, rc);
+
     if (hud_page_on_surface(ds.dsBm.bmBits, ds.dsBm.bmWidthBytes))
         return;
 
@@ -1542,6 +1555,8 @@ static void hud_scan_borders(const HUDSCAN* s, RECT* best)
 #define HUD_FORM_SCROLL_W 60    /* max width of the scroll bar of a list */
 #define HUD_FORM_TEXT_W 60      /* the rows of a list have text within this distance from the left */
 #define HUD_FORM_FOOTER(h) ((h) / 8) /* the buttons are in this part of the screen */
+#define HUD_MAX_LABELS 160      /* more than the rows of a list */
+#define HUD_BOX_STEP 15         /* odd, as pictures may have black scan lines */
 
 static struct
 {
@@ -1551,6 +1566,23 @@ static struct
     int control_count;                  /* form only */
     RECT controls[HUD_MAX_PAGE_PARTS];
 } g_page;
+
+/*
+ * Where the game has drawn white text last, any of it may be a label of a form: those are
+ * drawn before the rest of the form, so it is too early to tell then.
+ */
+static struct
+{
+    RECT rc;
+    int white;                          /* number of white pixels, 0 = unused */
+} g_labels[HUD_MAX_LABELS];
+
+static int g_label_next;
+
+static int hud_page_configured()
+{
+    return g_hud.page_footer > 0 || g_hud.form || g_hud.box_w > 0;
+}
 
 /* Mouse position on screen (game pixels), the view of the page follows it */
 static volatile LONG g_mouse_display_x;
@@ -1657,6 +1689,40 @@ static int hud_scan_form(const HUDSCAN* s)
     return FALSE;
 }
 
+/* TRUE if there is only a picture of the size of the box in the centre of a black screen */
+static int hud_scan_box(const HUDSCAN* s)
+{
+    RECT rc = { (s->w - g_hud.box_w) / 2, (s->h - g_hud.box_h) / 2 };
+    int inside = 0, inside_lit = 0, outside_lit = 0;
+
+    rc.right = rc.left + g_hud.box_w;
+    rc.bottom = rc.top + g_hud.box_h;
+
+    if (rc.left < 0 || rc.top < 0)
+        return FALSE;
+
+    /* from the bottom, where the game has its bar if this is not a page */
+    for (int y = s->h - 1; y >= 0; y -= HUD_BOX_STEP)
+    {
+        for (int x = 0; x < s->w; x += HUD_BOX_STEP)
+        {
+            BOOL lit = !hud_scan_is(s, s->c1, x, y);
+
+            if (PtInRect(&rc, (POINT){ x, y }))
+            {
+                inside++;
+                inside_lit += lit;
+            }
+            else if (lit && ++outside_lit > 16) /* the cursor may be there */
+            {
+                return FALSE;
+            }
+        }
+    }
+
+    return inside_lit > inside / 4;
+}
+
 /*
  * TRUE if a page is open or being drawn: the game draws the labels of a new page before
  * the renderer gets to see it, they must not be mistaken for text of an overlay.
@@ -1665,7 +1731,7 @@ static int hud_page_on_surface(const unsigned char* bits, int pitch)
 {
     const IDirectDrawSurfaceImpl* primary = g_ddraw.primary;
 
-    if (!g_hud.page_footer && !g_hud.form)
+    if (!hud_page_configured())
         return FALSE;
 
     if (hud_page_is_open())
@@ -1684,6 +1750,14 @@ static int hud_page_on_surface(const unsigned char* bits, int pitch)
         hud_scan_colors(s.c1, pal, g_hud.page_color);
 
         if (hud_scan_strip(&s, &t, &b))
+            return TRUE;
+    }
+
+    if (g_hud.box_w)
+    {
+        hud_scan_colors(s.c1, pal, 0x000000);
+
+        if (hud_scan_box(&s))
             return TRUE;
     }
 
@@ -1752,6 +1826,110 @@ static int hud_page_scan(const HUDSCAN* s)
     hud_page_set(&page, hidden);
 
     return TRUE;
+}
+
+/* Enlarge the box around the centre of the screen. Returns FALSE if it is not open. */
+static int hud_box_scan(const HUDSCAN* s)
+{
+    if (!hud_scan_box(s))
+        return FALSE;
+
+    int bw = g_hud.box_w;
+    int bh = g_hud.box_h;
+    int l = (s->w - bw) / 2;
+    int t = (s->h - bh) / 2;
+    HUDPAGE page = { min(g_hud.scale, min((float)s->w / bw, (float)s->h / bh)), 1 };
+    POINT hidden[HUD_MAX_PAGE_PARTS] = { 0 };
+    float x = floorf((s->w - bw * page.scale) / 2);
+    float y = floorf((s->h - bh * page.scale) / 2);
+
+    page.parts[0] = (HUDREGION){ l, t, l + bw, t + bh, x, y, x + bw * page.scale, y + bh * page.scale };
+
+    hud_page_set(&page, hidden);
+
+    return TRUE;
+}
+
+/* White pixels in rc, to tell whether a label is still there */
+static int hud_scan_white(const HUDSCAN* s, const RECT* rc)
+{
+    int count = 0;
+
+    for (int y = rc->top; y < rc->bottom; y++)
+    {
+        for (int x = rc->left; x < rc->right; x++)
+            count += hud_scan_is(s, s->c1, x, y);
+    }
+
+    return count;
+}
+
+static void hud_label_add(const unsigned char* bits, int pitch, const RECT* rc)
+{
+    const IDirectDrawSurfaceImpl* primary = g_ddraw.primary;
+    RECT tmp;
+
+    if (!primary || !primary->palette)
+        return;
+
+    HUDSCAN s = { bits, pitch, (int)g_ddraw.width, (int)g_ddraw.height };
+
+    hud_scan_colors(s.c1, primary->palette->data_rgb, 0xFFFFFF);
+
+    int white = hud_scan_white(&s, rc);
+
+    if (!white)
+        return;
+
+    hud_cap_lock();
+
+    /* it replaces what was there before */
+    for (int i = 0; i < HUD_MAX_LABELS; i++)
+    {
+        if (IntersectRect(&tmp, &g_labels[i].rc, rc))
+            g_labels[i].white = 0;
+    }
+
+    g_labels[g_label_next].rc = *rc;
+    g_labels[g_label_next].white = white;
+    g_label_next = (g_label_next + 1) % HUD_MAX_LABELS;
+
+    hud_cap_unlock();
+}
+
+/* Enlarge the text outside of the controls of a form: centred around its centre, other to the right. */
+static void hud_form_add_labels(const HUDSCAN* s, const RGBQUAD* pal, const RECT* controls, int count, HUDPAGE* page)
+{
+    HUDSCAN text = *s;
+
+    hud_scan_colors(text.c1, pal, 0xFFFFFF);
+    hud_cap_lock();
+
+    for (int i = 0; i < HUD_MAX_LABELS && page->count < HUD_MAX_PAGE_PARTS; i++)
+    {
+        const RECT* rc = &g_labels[i].rc;
+        BOOL label = g_labels[i].white > 0;
+        RECT tmp;
+
+        for (int k = 0; label && k < count; k++)
+            label = !IntersectRect(&tmp, &controls[k], rc);
+
+        /* not there anymore, eg. text of the match before */
+        if (!label || hud_scan_white(&text, rc) != g_labels[i].white)
+            continue;
+
+        float w = (rc->right - rc->left) * page->scale;
+        float h = (rc->bottom - rc->top) * page->scale;
+        float x = abs(rc->left + rc->right - s->w) <= 8 ? floorf((s->w - w) / 2) : (float)rc->left;
+        float y = max(0.0f, floorf((rc->top + rc->bottom - h) / 2));
+
+        if (x < 0 || x + w > s->w)
+            continue;
+
+        page->parts[page->count++] = (HUDREGION){ rc->left, rc->top, rc->right, rc->bottom, x, y, x + w, y + h };
+    }
+
+    hud_cap_unlock();
 }
 
 /* Height of the rows with text in the list at rc */
@@ -1846,6 +2024,7 @@ static int hud_form_scan(const HUDSCAN* s, const RGBQUAD* pal)
         page.count++;
     }
 
+    hud_form_add_labels(s, pal, rc, count, &page);
     hud_page_set(&page, hidden);
     g_page.control_count = count;
     memcpy(g_page.controls, rc, sizeof(rc));
@@ -1869,7 +2048,7 @@ int hud_page(HUDPAGE* out)
 {
     out->count = 0;
 
-    if ((!g_hud.page_footer && !g_hud.form) || !hud_active())
+    if (!hud_page_configured() || !hud_active())
         return FALSE;
 
     hud_cap_lock();
@@ -1974,7 +2153,7 @@ static void hud_dialog_set(const RECT* rc, int radius)
 
 void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
 {
-    if (!g_hud.dialog_cfg_count && !g_hud.page_footer && !g_hud.form)
+    if (!g_hud.dialog_cfg_count && !hud_page_configured())
         return;
 
     RECT best = { 0 };
@@ -1989,6 +2168,12 @@ void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
         {
             hud_scan_colors(s.c1, pal, g_hud.page_color);
             page = hud_page_scan(&s);
+        }
+
+        if (!page && g_hud.box_w)
+        {
+            hud_scan_colors(s.c1, pal, 0x000000);
+            page = hud_box_scan(&s);
         }
 
         /* unlike the page, a form can have a dialog on top of it */
@@ -2359,5 +2544,5 @@ static int hud_dialog_contains(const RECT* rc)
 
 int hud_configured()
 {
-    return g_hud.region_cfg_count > 0 || g_hud.overlay_cfg_count > 0 || g_hud.dialog_cfg_count > 0 || g_hud.page_footer > 0 || g_hud.form;
+    return g_hud.region_cfg_count > 0 || g_hud.overlay_cfg_count > 0 || g_hud.dialog_cfg_count > 0 || hud_page_configured();
 }

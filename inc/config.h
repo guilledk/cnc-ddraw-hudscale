@@ -60,6 +60,7 @@ typedef struct CNCDDRAWCONFIG
     char hud_dialog[4][64];
     char hud_page[64];
     char hud_form[64];
+    char hud_box[64];
     BOOL hud_debug;
     char hud_cursor[128];
 

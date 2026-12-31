@@ -12,7 +12,7 @@ map view and enlarges only the interface:
 - chat and game messages in the top left
 - dialogs: the game menu, objectives, options, chat, diplomacy, confirmations
 - the technology tree, which fills the screen; move the mouse left and right to pan it
-- the text of the save and load pages
+- the text of the save and load pages, and the hotkeys page
 
 Clicks on the enlarged parts are mapped back to the original buttons.
 
@@ -91,9 +91,7 @@ both files and remove the Steam launch option.
 - The included layout is for Expanding Fronts (`battlegrounds_x2.exe`) only, not the
   original game or Clone Campaigns.
 - The enlarged bar covers more of the map than the original one.
-- Full-screen pages opened during a game (save, load, hotkeys) are not enlarged as a
-  whole. On the save and load pages the text of buttons, lists and inputs is, but not the
-  labels next to them. The hotkeys page is not enlarged at all.
+- The save and load pages are not enlarged as a whole, only their text is.
 
 ## Build
 
