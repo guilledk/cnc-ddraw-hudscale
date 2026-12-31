@@ -415,8 +415,14 @@ BOOL WINAPI fake_MoveWindow(HWND hWnd, int X, int Y, int nWidth, int nHeight, BO
                 g_ddraw.textbox.x = X;
                 g_ddraw.textbox.y = Y;
 
-                X = hud_edit_x(g_ddraw.hwnd, (int)(g_ddraw.render.viewport.x + (X * g_ddraw.render.scale_w)));
-                Y = (int)(g_ddraw.render.viewport.y + (Y * g_ddraw.render.scale_h));
+                X = hud_edit_x(g_ddraw.hwnd, X);
+
+                /* one that the HUD draws stays in game pixels */
+                if (X == g_ddraw.textbox.x)
+                {
+                    X = (int)(g_ddraw.render.viewport.x + (X * g_ddraw.render.scale_w));
+                    Y = (int)(g_ddraw.render.viewport.y + (Y * g_ddraw.render.scale_h));
+                }
             }
         }
     }

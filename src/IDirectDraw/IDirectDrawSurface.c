@@ -175,7 +175,7 @@ HRESULT __stdcall IDirectDrawSurface__Blt(
         lpDDBltFx,
         _ReturnAddress());
 
-    HRESULT ret = dds_Blt(This, lpDestRect, (IDirectDrawSurfaceImpl*)lpDDSrcSurface, lpSrcRect, dwFlags, lpDDBltFx);
+    HRESULT ret = dds_HudBlt(This, lpDestRect, (IDirectDrawSurfaceImpl*)lpDDSrcSurface, lpSrcRect, dwFlags, lpDDBltFx);
 
     TRACE_EXT("<- %s\n", __FUNCTION__);
     return ret;

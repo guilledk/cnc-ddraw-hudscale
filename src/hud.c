@@ -2191,12 +2191,17 @@ static struct
 
 static int g_edit_count;
 static BOOL g_edits_drawn;
+static BOOL g_edits_hidden;
+
+/* TRUE while the text inputs of the game are drawn into its image */
+static BOOL hud_edits_active()
+{
+    return (g_hud.dialog_cfg_count || g_hud.form) && hud_active() && g_ddraw.bpp == 8;
+}
 
 int hud_edit_x(HWND parent, int x)
 {
-    BOOL hide = g_hud.dialog_cfg_count && parent == g_ddraw.hwnd && hud_active() && g_ddraw.bpp == 8;
-
-    return hide && x >= 0 ? x - HUD_EDIT_OFFSET : x;
+    return parent == g_ddraw.hwnd && x >= 0 && hud_edits_active() ? x - HUD_EDIT_OFFSET : x;
 }
 
 /* Position in the game image. Returns FALSE if the control is not shown at all. */
@@ -2342,7 +2347,7 @@ int hud_edits_draw(unsigned char* bits, int pitch)
 {
     const IDirectDrawSurfaceImpl* primary = g_ddraw.primary;
 
-    if (g_edits_drawn || !g_hud.dialog_cfg_count || !g_ddraw.hwnd ||
+    if (g_edits_drawn || (!g_hud.dialog_cfg_count && !g_hud.form) || !g_ddraw.hwnd ||
         GetWindowThreadProcessId(g_ddraw.hwnd, NULL) != GetCurrentThreadId())
     {
         return FALSE;
@@ -2355,8 +2360,15 @@ int hud_edits_draw(unsigned char* bits, int pitch)
         free(g_edits[g_edit_count].image);
     }
 
-    if (!hud_active() || !bits || !primary || !primary->palette || g_ddraw.bpp != 8)
+    BOOL active = hud_edits_active() && bits && primary && primary->palette;
+
+    if (!active && !g_edits_hidden)
         return FALSE;
+
+    g_edits_hidden = active;
+
+    /* controls ask the game for their colours while they paint, which may get here again */
+    g_edits_drawn = TRUE;
 
     for (HWND hwnd = NULL; g_edit_count < HUD_MAX_EDITS && (hwnd = FindWindowExA(g_ddraw.hwnd, hwnd, "Edit", NULL)); )
     {
@@ -2366,8 +2378,11 @@ int hud_edits_draw(unsigned char* bits, int pitch)
         if (!hud_edit_rect(hwnd, &rc))
             continue;
 
-        /* the game may have moved it back */
+        /* the game may have moved it back, or it has to show up again as the scaling ended */
         real_SetWindowPos(hwnd, NULL, hud_edit_x(g_ddraw.hwnd, rc.left), rc.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+        if (!active)
+            continue;
 
         int w = rc.right - rc.left;
         int h = rc.bottom - rc.top;
@@ -2431,7 +2446,7 @@ int hud_edit_mouse(UINT msg, WPARAM wparam, int x, int y)
     {
         drag = NULL;
 
-        if (!g_hud.dialog_cfg_count || !hud_active())
+        if (!hud_edits_active())
             return FALSE;
 
         for (HWND hwnd = NULL; !drag && (hwnd = FindWindowExA(g_ddraw.hwnd, hwnd, "Edit", NULL)); )

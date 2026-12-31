@@ -76,28 +76,6 @@ HRESULT dds_Blt(
     DWORD dwFlags,
     LPDDBLTFX lpDDBltFx)
 {
-    if (lpDDSrcSurface && (dwFlags & (DDBLT_KEYSRC | DDBLT_KEYSRCOVERRIDE)))
-    {
-        DDCOLORKEY key = (dwFlags & DDBLT_KEYSRCOVERRIDE) && lpDDBltFx ? lpDDBltFx->ddckSrcColorkey : lpDDSrcSurface->color_key;
-        /* text sprites fully inside a "blit" overlay are only drawn enlarged by the HUD */
-        if (dds_hud_capture(This, lpDestRect, lpDDSrcSurface, lpSrcRect, key.dwColorSpaceLowValue, max(key.dwColorSpaceHighValue, key.dwColorSpaceLowValue)))
-            return DD_OK;
-    }
-
-    if (This == g_ddraw.primary && lpDDSrcSurface && lpDDSrcSurface->width == This->width && lpDDSrcSurface->height == This->height)
-    {
-        hud_capture_present((const unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch);
-
-        if (hud_edits_draw((unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch))
-        {
-            /* no text inputs are drawn while others still are, so this only recurses once */
-            HRESULT result = dds_Blt(This, lpDestRect, lpDDSrcSurface, lpSrcRect, dwFlags, lpDDBltFx);
-
-            hud_edits_undraw((unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch);
-            return result;
-        }
-    }
-
     if (lpDDSrcSurface &&
         lpDDSrcSurface->bpp != 8 &&
         lpDDSrcSurface->bpp != 16 &&
@@ -513,6 +491,39 @@ HRESULT dds_Blt(
     }
 
     return DD_OK;
+}
+
+/* A copy requested by the game, with what the HUD needs to see or change */
+HRESULT dds_HudBlt(
+    IDirectDrawSurfaceImpl* This,
+    LPRECT lpDestRect,
+    IDirectDrawSurfaceImpl* lpDDSrcSurface,
+    LPRECT lpSrcRect,
+    DWORD dwFlags,
+    LPDDBLTFX lpDDBltFx)
+{
+    if (lpDDSrcSurface && (dwFlags & (DDBLT_KEYSRC | DDBLT_KEYSRCOVERRIDE)))
+    {
+        DDCOLORKEY key = (dwFlags & DDBLT_KEYSRCOVERRIDE) && lpDDBltFx ? lpDDBltFx->ddckSrcColorkey : lpDDSrcSurface->color_key;
+        /* text sprites fully inside a "blit" overlay are only drawn enlarged by the HUD */
+        if (dds_hud_capture(This, lpDestRect, lpDDSrcSurface, lpSrcRect, key.dwColorSpaceLowValue, max(key.dwColorSpaceHighValue, key.dwColorSpaceLowValue)))
+            return DD_OK;
+    }
+
+    BOOL present =
+        This == g_ddraw.primary && lpDDSrcSurface &&
+        lpDDSrcSurface->width == This->width && lpDDSrcSurface->height == This->height;
+
+    if (present)
+        hud_capture_present((const unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch);
+
+    BOOL edits = present && hud_edits_draw((unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch);
+    HRESULT result = dds_Blt(This, lpDestRect, lpDDSrcSurface, lpSrcRect, dwFlags, lpDDBltFx);
+
+    if (edits)
+        hud_edits_undraw((unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch);
+
+    return result;
 }
 
 HRESULT dds_BltFast(
