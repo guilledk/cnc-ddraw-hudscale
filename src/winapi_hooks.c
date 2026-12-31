@@ -446,7 +446,7 @@ BOOL WINAPI fake_MoveWindow(HWND hWnd, int X, int Y, int nWidth, int nHeight, BO
                 g_ddraw.textbox.x = X;
                 g_ddraw.textbox.y = Y;
 
-                X = (int)(g_ddraw.render.viewport.x + (X * g_ddraw.render.scale_w));
+                X = hud_edit_x(g_ddraw.hwnd, (int)(g_ddraw.render.viewport.x + (X * g_ddraw.render.scale_w)));
                 Y = (int)(g_ddraw.render.viewport.y + (Y * g_ddraw.render.scale_h));
             }
         }
@@ -2219,6 +2219,13 @@ HWND WINAPI fake_CreateWindowExA(
         {
             nHeight = min(nHeight, 16384);
         }
+    }
+
+    /* Text input of an enlarged dialog */
+    if (HIWORD(lpClassName) && _strcmpi(lpClassName, "edit") == 0 &&
+        g_ddraw.ref && g_ddraw.hwnd && (dwStyle & WS_CHILD))
+    {
+        X = hud_edit_x(hWndParent, X);
     }
 
     HWND hwnd = real_CreateWindowExA(

@@ -53,6 +53,43 @@
  *
  *   hud_cursor=left,top,right,bottom,RRGGBB[|RRGGBB...]
  *
+ * Dialogs: windows the game opens over the world (menu, objectives, options...)
+ * at a size and position of their own. They are found in the game image by their
+ * frame, drawn enlarged around their centre (moved and shrunk as needed to stay on
+ * screen) on top of everything else, and mouse input is remapped like for regions.
+ * Only the largest one found is used. 8-bit games only.
+ *
+ *   hud_dialog1=corner,RRGGBB,RRGGBB[,radius]
+ *     a solid patch of the first colour in every corner, inside a frame line of the
+ *     second colour, which has a 2 px border around it
+ *   hud_dialog1=border,RRGGBB,RRGGBB[,radius]
+ *     a 1 px rectangle of the first colour with another one of the second colour
+ *     2 px further inside
+ *     radius: size of rounded corners in pixels, left out of the enlarged copy (default 0)
+ *
+ * Page: a full-screen page showing a strip as wide as the screen (eg. a technology
+ * tree), with a row of buttons at the bottom right of the screen. While it is open the
+ * strip and the buttons are enlarged to fill the screen instead of the regions and
+ * overlays. The strip is then wider than the screen: the view follows the mouse sideways.
+ *
+ *   hud_page=RRGGBB,footer
+ *     colour of the solid lines along the top and bottom of the strip, and the height
+ *     of the button row in pixels
+ *
+ * Form: a page that the game stretches to the whole screen, but not its text (eg. to save
+ * a game). While it is open its labels and the contents of its buttons, text inputs and
+ * lists are enlarged in place, instead of the regions and overlays. The view of a list that does not fit
+ * follows the mouse once that is in the lower half.
+ *
+ *   hud_form=RRGGBB,RRGGBB
+ *     colour of the outline of all controls, and of the second line that only buttons have
+ *
+ * Box: a page of a fixed size in the centre of a black screen (eg. to set hotkeys). It is
+ * enlarged around its centre.
+ *
+ *   hud_box=width,height
+ *     size of the page in pixels
+ *
  * Coordinates are game pixels:
  *   left/top    : negative values count from the right/bottom edge (width + v)
  *   right/bottom: zero or negative values count from the right/bottom edge (width + v)
@@ -64,6 +101,7 @@
 #define HUD_MAX_REGIONS 8
 #define HUD_MAX_OVERLAYS 8
 #define HUD_MAX_OVERLAY_COLORS 16
+#define HUD_MAX_DIALOGS 4
 
 typedef struct HUDREGION
 {
@@ -74,6 +112,15 @@ typedef struct HUDREGION
     /* anchor point in game pixels (before moving) */
     float ax, ay;
 } HUDREGION;
+
+typedef struct HUDDIALOG
+{
+    HUDREGION rect;
+    /* hud_scale, or less if the enlarged dialog would not fit the screen */
+    float scale;
+    /* rounded corners, in game pixels before scaling */
+    int radius;
+} HUDDIALOG;
 
 typedef struct HUDCURSOR
 {
@@ -108,11 +155,53 @@ int hud_active();
 
 float hud_scale();
 
-/* TRUE if any HUD region or overlay is configured (whether or not it applies right now). */
+/*
+ * Look for an open page or dialog in the full-size 8-bit game image. Called by the renderer
+ * for the frame it is about to draw.
+ */
+void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal);
+
+/* The dialog found by the last hud_dialog_update. Returns FALSE if none is open. */
+int hud_dialog(HUDDIALOG* out);
+
+/*
+ * The enlarged parts of the open page or form, later ones are on top, without those that
+ * are behind a dialog. Returns FALSE if no page or form is open.
+ */
+#define HUD_MAX_PAGE_PARTS 24
+
+typedef struct HUDPAGE
+{
+    float scale;
+    int count;
+    HUDREGION parts[HUD_MAX_PAGE_PARTS];
+} HUDPAGE;
+
+int hud_page(HUDPAGE* out);
+
+/*
+ * Text inputs of a dialog are real edit controls on top of the game window, which would be
+ * neither enlarged nor below the cursor, and make Wine blank the screen when they come and
+ * go. They are kept outside of the window and drawn into the game image instead, so that
+ * they are part of the dialog.
+ *
+ * hud_edits_draw adds them to an image the game is about to present and hud_edits_undraw
+ * takes them out again afterwards, if it returned TRUE.
+ */
+int hud_edits_draw(unsigned char* bits, int pitch);
+void hud_edits_undraw(unsigned char* bits, int pitch);
+
+/* Where to create an edit control that the game wants at x, so that it is never seen on its own. */
+int hud_edit_x(HWND parent, int x);
+
+/* Mouse input (game pixels) for the hidden edit controls. Returns TRUE if one of them used it. */
+int hud_edit_mouse(UINT msg, WPARAM wparam, int x, int y);
+
+/* TRUE if any HUD region, overlay or dialog is configured (whether or not it applies right now). */
 int hud_configured();
 
-/* TRUE if the enlarged HUD should be filtered smoothly (hud_filter, or auto for non whole factors). */
-int hud_smooth();
+/* TRUE if something enlarged by `scale` should be filtered smoothly (hud_filter, or auto for non whole factors). */
+int hud_smooth(float scale);
 
 int hud_region_count();
 const HUDREGION* hud_region(int i);

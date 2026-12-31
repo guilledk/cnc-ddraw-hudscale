@@ -10,8 +10,11 @@ map view and enlarges only the interface:
 - the bottom bar: command buttons, unit info, resources, minimap and menu buttons
 - help text and player scores just above the bar
 - chat and game messages in the top left
+- dialogs: the game menu, objectives, options, chat, diplomacy, confirmations
+- the technology tree, which fills the screen; move the mouse left and right to pan it
+- the text of the save and load pages, and the hotkeys page
 
-Clicks on the enlarged bar are mapped back to the original buttons.
+Clicks on the enlarged parts are mapped back to the original buttons.
 
 | Game resolution | Default HUD size |
 |---|---|
@@ -65,10 +68,9 @@ These go in the `[battlegrounds_x2]` section of `ddraw.ini`.
 The log contains folder paths from your computer, which can include your user name.
 Check it before you share it.
 
-The `hud_region`, `hud_overlay` and `hud_cursor` lines describe where the interface is
-on screen. They are measured for Expanding Fronts, and you shouldn't need to change
-them. The format is documented in [inc/hud.h](inc/hud.h), in case you want to try
-another game.
+The other `hud_` lines describe where the interface is on screen and how to recognize
+it. They are measured for Expanding Fronts, and you shouldn't need to change them. The
+format is documented in [inc/hud.h](inc/hud.h), in case you want to try another game.
 
 ## Uninstall
 
@@ -89,6 +91,7 @@ both files and remove the Steam launch option.
 - The included layout is for Expanding Fronts (`battlegrounds_x2.exe`) only, not the
   original game or Clone Campaigns.
 - The enlarged bar covers more of the map than the original one.
+- The save and load pages are not enlarged as a whole, only their text is.
 
 ## Build
 
@@ -99,9 +102,19 @@ make                     # writes ddraw.dll
 nix-shell --run make     # the same with Nix, which fetches the toolchain
 ```
 
-`tools/swgb-harness.sh` runs the game on a virtual display for automated testing, and
-`tools/swgb-hudtest.sh` is a HUD regression test built on it. Both expect Nix,
-protontricks, ImageMagick and the default Steam library path.
+`tools/swgb-harness.sh` runs the game on a virtual display for automated testing. Two
+regression tests are built on it: `tools/swgb-hudtest.sh` for the bar, cursor and text in a
+match, and `tools/swgb-screens.sh` for the dialogs and full-screen pages. They expect Nix,
+steam-run and ImageMagick, and run in a private copy of the game:
+
+```sh
+export SANDBOX=~/swgb-sandbox HARNESS_VK='*lvp*'   # lvp: software rendering
+tools/swgb-hudtest.sh
+SIZE=2560x1440 tools/swgb-screens.sh
+```
+
+Without `SANDBOX` the harness replaces the `ddraw.dll` of the installed game. The settings
+are listed at the top of `tools/swgb-harness.sh`.
 
 ## License
 

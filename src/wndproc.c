@@ -1070,5 +1070,8 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
     }
     }
 
+    if (hud_edit_mouse(uMsg, wParam, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)))
+        return 0;
+
     return CallWindowProcA(g_ddraw.wndproc, hWnd, uMsg, wParam, lParam);
 }

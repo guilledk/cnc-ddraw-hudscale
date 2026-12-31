@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d9.h>
+#include "hud.h"
 
 #define D3D9_TEXTURE_COUNT 2
 
@@ -26,9 +27,19 @@ typedef struct D3D9RENDERER
     int hud_overlay_tex_w[8];
     int hud_overlay_tex_h[8];
     BOOL hud_overlay_visible[8];
+    BOOL hud_page_visible;
+    float hud_page_scale;
+    int hud_page_count;
+    CUSTOMVERTEX hud_page_fan[HUD_MAX_PAGE_PARTS][4];
+    BOOL hud_dialog_visible;
+    float hud_dialog_scale;
+    CUSTOMVERTEX hud_dialog_fan[12];
     IDirect3DTexture9* hud_cursor_tex;
     BOOL hud_cursor_visible;
     RECT hud_cursor_rect;
+    float hud_cursor_dst_x;
+    float hud_cursor_dst_y;
+    float hud_cursor_scale;
     IDirect3DTexture9* surface_tex[D3D9_TEXTURE_COUNT];
     IDirect3DTexture9* palette_tex[D3D9_TEXTURE_COUNT];
     IDirect3DPixelShader9* pixel_shader;
