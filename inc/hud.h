@@ -157,11 +157,22 @@ int hud_dialog(HUDDIALOG* out);
 int hud_page(HUDREGION parts[2], float* scale);
 
 /*
- * Text inputs of a dialog are real edit controls on top of the game window: move them
- * to where the enlarged dialog shows them, and back when it closes. Called for every
- * frame the game presents, only does something on the thread that owns its window.
+ * Text inputs of a dialog are real edit controls on top of the game window, which would be
+ * neither enlarged nor below the cursor, and make Wine blank the screen when they come and
+ * go. They are kept outside of the window and drawn into the game image instead, so that
+ * they are part of the dialog.
+ *
+ * hud_edits_draw adds them to an image the game is about to present and hud_edits_undraw
+ * takes them out again afterwards, if it returned TRUE.
  */
-void hud_dialog_sync_edits();
+int hud_edits_draw(unsigned char* bits, int pitch);
+void hud_edits_undraw(unsigned char* bits, int pitch);
+
+/* Where to create an edit control that the game wants at x, so that it is never seen on its own. */
+int hud_edit_x(HWND parent, int x);
+
+/* Mouse input (game pixels) for the hidden edit controls. Returns TRUE if one of them used it. */
+int hud_edit_mouse(UINT msg, WPARAM wparam, int x, int y);
 
 /* TRUE if any HUD region, overlay or dialog is configured (whether or not it applies right now). */
 int hud_configured();

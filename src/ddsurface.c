@@ -119,7 +119,15 @@ HRESULT dds_Blt(
     if (This == g_ddraw.primary && lpDDSrcSurface && lpDDSrcSurface->width == This->width && lpDDSrcSurface->height == This->height)
     {
         hud_capture_present((const unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch);
-        hud_dialog_sync_edits();
+
+        if (hud_edits_draw((unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch))
+        {
+            /* no text inputs are drawn while others still are, so this only recurses once */
+            HRESULT result = dds_Blt(This, lpDestRect, lpDDSrcSurface, lpSrcRect, dwFlags, lpDDBltFx);
+
+            hud_edits_undraw((unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch);
+            return result;
+        }
     }
 
     if (g_config.hud_debug && This == g_ddraw.primary)

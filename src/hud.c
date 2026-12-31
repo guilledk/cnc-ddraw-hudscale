@@ -10,6 +10,7 @@
 #include "debug.h"
 #include "dd.h"
 #include "hook.h"
+#include "wndproc.h"
 #include "IDirectDrawSurface.h"
 #include "IDirectDrawPalette.h"
 
@@ -1771,109 +1772,301 @@ int hud_dialog(HUDDIALOG* out)
     return open;
 }
 
-/* Edit controls moved onto the enlarged dialog */
+/* ---- text inputs ---- */
+
 #define HUD_MAX_EDITS 4
+
+/* Hidden edit controls are this far left of where they belong */
+#define HUD_EDIT_OFFSET 16384
 
 static struct
 {
     HWND hwnd;
-    RECT rc;            /* original position in the game window */
-    HFONT old_font;
-    HFONT font;
+    RECT rc;                /* in the game image */
+    unsigned char* field;   /* what the game has drawn there, tightly packed */
+    unsigned char* image;   /* the same with the text input added */
 } g_edits[HUD_MAX_EDITS];
 
-static void hud_edit_place(HWND hwnd, const RECT* rc, HFONT font)
+static int g_edit_count;
+static BOOL g_edits_drawn;
+
+int hud_edit_x(HWND parent, int x)
 {
-    SendMessageA(hwnd, WM_SETFONT, (WPARAM)font, FALSE);
+    BOOL hide = g_hud.dialog_cfg_count && parent == g_ddraw.hwnd && hud_active() && g_ddraw.bpp == 8;
 
-    real_SetWindowPos(
-        hwnd, NULL, rc->left, rc->top, rc->right - rc->left, rc->bottom - rc->top, SWP_NOZORDER | SWP_NOACTIVATE);
-
-    InvalidateRect(hwnd, NULL, TRUE);
+    return hide && x >= 0 ? x - HUD_EDIT_OFFSET : x;
 }
 
-void hud_dialog_sync_edits()
+/* Position in the game image. Returns FALSE if the control is not shown at all. */
+static BOOL hud_edit_rect(HWND hwnd, RECT* rc)
 {
-    static HUDDIALOG last;
-    static int count;
-    static DWORD last_tick;
+    if (!IsWindowVisible(hwnd) || !real_GetWindowRect(hwnd, rc))
+        return FALSE;
 
-    if (!g_hud.dialog_cfg_count || !g_ddraw.hwnd ||
-        GetWindowThreadProcessId(g_ddraw.hwnd, NULL) != GetCurrentThreadId())
+    real_MapWindowPoints(HWND_DESKTOP, g_ddraw.hwnd, (LPPOINT)rc, 2);
+
+    if (rc->left < -HUD_EDIT_OFFSET / 2)
+        OffsetRect(rc, HUD_EDIT_OFFSET, 0);
+
+    return
+        rc->left >= 0 && rc->top >= 0 && rc->right > rc->left && rc->bottom > rc->top &&
+        rc->right <= (LONG)g_ddraw.width && rc->bottom <= (LONG)g_ddraw.height;
+}
+
+/* Let the control paint itself and combine the result with the field drawn by the game. */
+static void hud_edit_paint(int index, const RGBQUAD* pal)
+{
+    HWND hwnd = g_edits[index].hwnd;
+    const unsigned char* field = g_edits[index].field;
+    unsigned char* image = g_edits[index].image;
+    int w = g_edits[index].rc.right - g_edits[index].rc.left;
+    int h = g_edits[index].rc.bottom - g_edits[index].rc.top;
+    struct { BITMAPINFOHEADER hdr; RGBQUAD pal[256]; } bmi = { { sizeof(BITMAPINFOHEADER), w, -h, 1, 8, BI_RGB } };
+    unsigned char* src = NULL;
+
+    memcpy(bmi.pal, pal, sizeof(bmi.pal));
+    memcpy(image, field, (size_t)w * h);
+
+    HDC hdc = CreateCompatibleDC(NULL);
+    HBITMAP bmp = hdc ? CreateDIBSection(hdc, (BITMAPINFO*)&bmi, DIB_RGB_COLORS, (void**)&src, NULL, 0) : NULL;
+
+    if (bmp)
     {
-        return;
+        HGDIOBJ old = SelectObject(hdc, bmp);
+        int pitch = (w + 3) & ~3;
+        int used[256] = { 0 };
+        int back = 0;
+
+        SendMessageA(hwnd, WM_PRINT, (WPARAM)hdc, PRF_CLIENT | PRF_ERASEBKGND);
+
+        /* the caret is not part of what the control paints */
+        if (GetFocus() == hwnd && (GetTickCount() / max(1, min(GetCaretBlinkTime(), 60000))) % 2 == 0)
+        {
+            POINT pt;
+            TEXTMETRICA tm;
+            HGDIOBJ old_font = SelectObject(hdc, (HGDIOBJ)SendMessageA(hwnd, WM_GETFONT, 0, 0));
+
+            if (GetCaretPos(&pt) && GetTextMetricsA(hdc, &tm))
+                PatBlt(hdc, pt.x, pt.y, 1, tm.tmHeight, DSTINVERT);
+
+            if (old_font)
+                SelectObject(hdc, old_font);
+        }
+
+        GdiFlush();
+
+        /* only replace the empty field, the game's cursor may be on top of it */
+        for (int i = 0; i < w * h; i++)
+            used[field[i]]++;
+
+        for (int i = 1; i < 256; i++)
+        {
+            if (used[i] > used[back])
+                back = i;
+        }
+
+        for (int i = 0; i < w * h; i++)
+        {
+            if (field[i] == back)
+                image[i] = src[i / w * pitch + i % w];
+        }
+
+        SelectObject(hdc, old);
+        DeleteObject(bmp);
     }
 
-    /* edit controls are not stretched with the game image, so neither is the HUD while one exists */
-    HUDDIALOG d = { 0 };
-    BOOL open =
-        hud_dialog(&d) &&
-        g_ddraw.render.viewport.width == (int)g_ddraw.width && g_ddraw.render.viewport.height == (int)g_ddraw.height;
+    if (hdc)
+        DeleteDC(hdc);
+}
 
-    if (count && (!open || memcmp(&d, &last, sizeof(d)) != 0))
+/* Copy a packed image to rc, returns TRUE if that changed something */
+static BOOL hud_edit_copy(unsigned char* bits, int pitch, const RECT* rc, const unsigned char* src)
+{
+    int w = rc->right - rc->left;
+    BOOL changed = FALSE;
+
+    for (int y = rc->top; y < rc->bottom; y++, src += w)
     {
-        while (count)
+        unsigned char* row = bits + (size_t)y * pitch + rc->left;
+
+        if (memcmp(row, src, w) != 0)
         {
-            count--;
-
-            if (IsWindow(g_edits[count].hwnd))
-                hud_edit_place(g_edits[count].hwnd, &g_edits[count].rc, g_edits[count].old_font);
-
-            DeleteObject(g_edits[count].font);
+            memcpy(row, src, w);
+            changed = TRUE;
         }
     }
 
-    last = d;
+    return changed;
+}
 
-    /* the dialog creates its controls about when it opens: keep looking, but not for every message */
-    DWORD now = timeGetTime();
+/* The game does not present anything while a dialog is idle: show typed text and the caret anyway. */
+static void CALLBACK hud_edit_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    IDirectDrawSurfaceImpl* primary = g_ddraw.primary;
+    BOOL alive = FALSE;
 
-    if (!open || now - last_tick < 50)
+    if (g_edits_drawn)
         return;
 
-    last_tick = now;
-
-    for (HWND hwnd = NULL; count < HUD_MAX_EDITS && (hwnd = FindWindowExA(g_ddraw.hwnd, hwnd, "Edit", NULL)); )
+    for (int i = 0; i < g_edit_count; i++)
     {
         RECT rc;
-        LOGFONTA lf;
-        BOOL known = FALSE;
 
-        for (int i = 0; i < count; i++)
-            known |= g_edits[i].hwnd == hwnd;
-
-        if (known || !IsWindowVisible(hwnd) || !real_GetWindowRect(hwnd, &rc))
+        if (!hud_active() || !primary || !primary->palette || primary->bpp != 8 ||
+            !IsWindow(g_edits[i].hwnd) || !hud_edit_rect(g_edits[i].hwnd, &rc) || !EqualRect(&rc, &g_edits[i].rc))
+        {
             continue;
+        }
 
-        real_MapWindowPoints(HWND_DESKTOP, g_ddraw.hwnd, (LPPOINT)&rc, 2);
+        alive = TRUE;
+        hud_edit_paint(i, primary->palette->data_rgb);
 
-        if (!hud_dialog_contains(&rc))
-            continue;
+        EnterCriticalSection(&g_ddraw.cs);
+        BOOL changed = hud_edit_copy((unsigned char*)primary->surface, (int)primary->pitch, &rc, g_edits[i].image);
+        LeaveCriticalSection(&g_ddraw.cs);
 
-        HFONT old_font = (HFONT)SendMessageA(hwnd, WM_GETFONT, 0, 0);
-
-        if (!GetObjectA(old_font ? old_font : GetStockObject(SYSTEM_FONT), sizeof(lf), &lf))
-            continue;
-
-        lf.lfHeight = (LONG)(lf.lfHeight * d.scale);
-        lf.lfWidth = (LONG)(lf.lfWidth * d.scale);
-
-        RECT dst = {
-            (LONG)(d.rect.dst_l + (rc.left - d.rect.src_l) * d.scale),
-            (LONG)(d.rect.dst_t + (rc.top - d.rect.src_t) * d.scale),
-            (LONG)(d.rect.dst_l + (rc.right - d.rect.src_l) * d.scale),
-            (LONG)(d.rect.dst_t + (rc.bottom - d.rect.src_t) * d.scale) };
-
-        g_edits[count].hwnd = hwnd;
-        g_edits[count].rc = rc;
-        g_edits[count].old_font = old_font;
-        g_edits[count].font = CreateFontIndirectA(&lf);
-
-        hud_edit_place(hwnd, &dst, g_edits[count].font);
-        count++;
-
-        hud_log("dialog edit (%ld,%ld)-(%ld,%ld) -> (%ld,%ld)-(%ld,%ld)", rc.left, rc.top, rc.right, rc.bottom, dst.left, dst.top, dst.right, dst.bottom);
+        if (changed)
+        {
+            InterlockedExchange(&g_ddraw.render.surface_updated, TRUE);
+            ReleaseSemaphore(g_ddraw.render.sem, 1, NULL);
+        }
     }
+
+    if (!alive)
+        KillTimer(hwnd, id);
+}
+
+int hud_edits_draw(unsigned char* bits, int pitch)
+{
+    const IDirectDrawSurfaceImpl* primary = g_ddraw.primary;
+
+    if (g_edits_drawn || !g_hud.dialog_cfg_count || !g_ddraw.hwnd ||
+        GetWindowThreadProcessId(g_ddraw.hwnd, NULL) != GetCurrentThreadId())
+    {
+        return FALSE;
+    }
+
+    while (g_edit_count)
+    {
+        g_edit_count--;
+        free(g_edits[g_edit_count].field);
+        free(g_edits[g_edit_count].image);
+    }
+
+    if (!hud_active() || !bits || !primary || !primary->palette || g_ddraw.bpp != 8)
+        return FALSE;
+
+    for (HWND hwnd = NULL; g_edit_count < HUD_MAX_EDITS && (hwnd = FindWindowExA(g_ddraw.hwnd, hwnd, "Edit", NULL)); )
+    {
+        int i = g_edit_count;
+        RECT rc;
+
+        if (!hud_edit_rect(hwnd, &rc))
+            continue;
+
+        /* the game may have moved it back */
+        real_SetWindowPos(hwnd, NULL, hud_edit_x(g_ddraw.hwnd, rc.left), rc.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+        int w = rc.right - rc.left;
+        int h = rc.bottom - rc.top;
+
+        g_edits[i].hwnd = hwnd;
+        g_edits[i].rc = rc;
+        g_edits[i].field = malloc((size_t)w * h);
+        g_edits[i].image = malloc((size_t)w * h);
+
+        if (!g_edits[i].field || !g_edits[i].image)
+        {
+            free(g_edits[i].field);
+            free(g_edits[i].image);
+            break;
+        }
+
+        for (int y = 0; y < h; y++)
+            memcpy(g_edits[i].field + (size_t)y * w, bits + (size_t)(rc.top + y) * pitch + rc.left, w);
+
+        hud_edit_paint(i, primary->palette->data_rgb);
+        hud_edit_copy(bits, pitch, &rc, g_edits[i].image);
+        g_edit_count++;
+    }
+
+    if (g_edit_count)
+        SetTimer(g_ddraw.hwnd, IDT_TIMER_HUD_EDIT, 15, hud_edit_timer);
+
+    g_edits_drawn = g_edit_count > 0;
+
+    return g_edits_drawn;
+}
+
+void hud_edits_undraw(unsigned char* bits, int pitch)
+{
+    for (int i = 0; i < g_edit_count; i++)
+        hud_edit_copy(bits, pitch, &g_edits[i].rc, g_edits[i].field);
+
+    g_edits_drawn = FALSE;
+}
+
+int hud_edit_mouse(UINT msg, WPARAM wparam, int x, int y)
+{
+    static HWND drag;
+    static int anchor;
+
+    if (msg != WM_LBUTTONDOWN && msg != WM_LBUTTONDBLCLK && msg != WM_MOUSEMOVE)
+        return FALSE;
+
+    if (msg == WM_MOUSEMOVE)
+    {
+        if (!drag)
+            return FALSE;
+
+        if (!(wparam & MK_LBUTTON) || !IsWindow(drag))
+        {
+            drag = NULL;
+            return FALSE;
+        }
+    }
+    else
+    {
+        drag = NULL;
+
+        if (!g_hud.dialog_cfg_count || !hud_active())
+            return FALSE;
+
+        for (HWND hwnd = NULL; !drag && (hwnd = FindWindowExA(g_ddraw.hwnd, hwnd, "Edit", NULL)); )
+        {
+            RECT rc;
+            POINT pt = { x, y };
+
+            if (IsWindowEnabled(hwnd) && hud_edit_rect(hwnd, &rc) && PtInRect(&rc, pt))
+                drag = hwnd;
+        }
+
+        if (!drag)
+            return FALSE;
+
+        SetFocus(drag);
+    }
+
+    RECT rc;
+
+    if (!hud_edit_rect(drag, &rc))
+        return FALSE;
+
+    x = max(0, min(rc.right - rc.left - 1, x - rc.left));
+    y = max(0, min(rc.bottom - rc.top - 1, y - rc.top));
+
+    int pos = (short)LOWORD(SendMessageA(drag, EM_CHARFROMPOS, 0, MAKELPARAM(x, y)));
+
+    /* past the end of the text */
+    if (pos < 0)
+        pos = GetWindowTextLengthA(drag);
+
+    if (msg != WM_MOUSEMOVE)
+        anchor = pos;
+
+    SendMessageA(drag, EM_SETSEL, anchor, pos);
+
+    return TRUE;
 }
 
 /* TRUE if rc lies inside the open dialog (in the game image). */
