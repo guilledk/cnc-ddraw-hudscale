@@ -41,6 +41,7 @@ modules/
 # Compiled source #
 ###################
 *.o
+*.d
 
 # Packages #
 ############

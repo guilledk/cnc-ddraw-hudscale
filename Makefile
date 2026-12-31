@@ -29,11 +29,15 @@ ifdef _WIN32_WINNT
 	CFLAGS   += -march=i486 -D _WIN32_WINNT=$(_WIN32_WINNT)
 endif
 
+# rebuild what includes a changed header
+CPPFLAGS += -MMD -MP
+
 CC        = i686-w64-mingw32-gcc
 WINDRES  ?= i686-w64-mingw32-windres
 
 SRCS     := $(wildcard src/*.c) $(wildcard src/*/*.c) res.rc
 OBJS     := $(addsuffix .o, $(basename $(SRCS)))
+DEPS     := $(OBJS:.o=.d)
 
 .PHONY: clean all
 all: $(TARGET)
@@ -45,4 +49,6 @@ $(TARGET): $(OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ exports.def $(LIBS)
 
 clean:
-	$(RM) $(TARGET) $(OBJS) || del $(TARGET) $(subst /,\\,$(OBJS))
+	$(RM) $(TARGET) $(OBJS) $(DEPS) || del $(TARGET) $(subst /,\\,$(OBJS) $(DEPS))
+
+-include $(DEPS)
