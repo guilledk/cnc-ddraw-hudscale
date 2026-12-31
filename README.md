@@ -102,9 +102,19 @@ make                     # writes ddraw.dll
 nix-shell --run make     # the same with Nix, which fetches the toolchain
 ```
 
-`tools/swgb-harness.sh` runs the game on a virtual display for automated testing, and
-`tools/swgb-hudtest.sh` is a HUD regression test built on it. Both expect Nix,
-protontricks, ImageMagick and the default Steam library path.
+`tools/swgb-harness.sh` runs the game on a virtual display for automated testing. Two
+regression tests are built on it: `tools/swgb-hudtest.sh` for the bar, cursor and text in a
+match, and `tools/swgb-screens.sh` for the dialogs and full-screen pages. They expect Nix,
+steam-run and ImageMagick, and run in a private copy of the game:
+
+```sh
+export SANDBOX=~/swgb-sandbox HARNESS_VK='*lvp*'   # lvp: software rendering
+tools/swgb-hudtest.sh
+SIZE=2560x1440 tools/swgb-screens.sh
+```
+
+Without `SANDBOX` the harness replaces the `ddraw.dll` of the installed game. The settings
+are listed at the top of `tools/swgb-harness.sh`.
 
 ## License
 
