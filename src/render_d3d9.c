@@ -274,15 +274,7 @@ BOOL d3d9_release_resources()
         g_d3d9.vertex_buf = NULL;
     }
 
-    if (g_d3d9.hud_vertex_buf)
-    {
-        IDirect3DVertexBuffer9_Release(g_d3d9.hud_vertex_buf);
-        g_d3d9.hud_vertex_buf = NULL;
-    }
-
     d3d9_release_hud_overlays();
-
-    g_d3d9.hud_vertex_count = 0;
 
     return TRUE;
 }
@@ -337,23 +329,6 @@ static BOOL d3d9_create_resources()
             D3DPOOL_MANAGED,
             &g_d3d9.vertex_buf,
             NULL));
-
-    /* Optional: failure only disables HUD scaling */
-    if (FAILED(
-        IDirect3DDevice9_CreateVertexBuffer(
-            g_d3d9.device,
-            sizeof(CUSTOMVERTEX) * 4 * (HUD_MAX_REGIONS + HUD_MAX_OVERLAYS), 0,
-            D3DFVF_XYZRHW | D3DFVF_TEX1,
-            D3DPOOL_MANAGED,
-            &g_d3d9.hud_vertex_buf,
-            NULL)))
-    {
-        g_d3d9.hud_vertex_buf = NULL;
-    }
-
-    /* Force the HUD quads to be rebuilt for the new textures/resolution */
-    SetRectEmpty(&g_d3d9.hud_viewport);
-    g_d3d9.hud_vertex_count = 0;
 
     err = err || !d3d9_update_vertices(InterlockedExchangeAdd(&g_ddraw.upscale_hack_active, 0), TRUE);
 
@@ -622,7 +597,7 @@ static void d3d9_release_hud_overlays()
     }
 
     g_d3d9.hud_overlay_count = 0;
-    g_d3d9.hud_overlay_vertex_start = 0;
+    g_d3d9.hud_layout_valid = FALSE;
 
     if (g_d3d9.hud_cursor_tex)
     {
@@ -671,53 +646,21 @@ static void d3d9_hud_quad(
     memcpy(vertices, quad, sizeof(quad));
 }
 
-/* Rebuild the HUD quads (and overlay textures) if the game resolution or the viewport changed. */
-static void d3d9_update_hud_vertices()
+/* Recreate the overlay textures if the game resolution or the device changed. */
+static void d3d9_update_hud_layout()
 {
-    BOOL changed = hud_update(g_ddraw.width, g_ddraw.height);
-
-    RECT vp = {
-        g_ddraw.render.viewport.x,
-        g_ddraw.render.viewport.y,
-        g_ddraw.render.viewport.x + g_ddraw.render.viewport.width,
-        g_ddraw.render.viewport.y + g_ddraw.render.viewport.height };
-
-    if (!changed && EqualRect(&vp, &g_d3d9.hud_viewport))
+    if (!hud_update(g_ddraw.width, g_ddraw.height) && g_d3d9.hud_layout_valid)
         return;
-
-    CopyRect(&g_d3d9.hud_viewport, &vp);
-    g_d3d9.hud_vertex_count = 0;
 
     d3d9_release_hud_overlays();
+    g_d3d9.hud_layout_valid = TRUE;
 
-    int region_count = hud_region_count();
     int overlay_count = g_ddraw.bpp == 8 ? hud_overlay_count() : 0;
 
-    if (!g_d3d9.hud_vertex_buf || !hud_active() || !g_ddraw.width || !g_ddraw.height)
+    if (!hud_active() || !g_ddraw.width || !g_ddraw.height)
         return;
 
-    CUSTOMVERTEX vertices[4 * (HUD_MAX_REGIONS + HUD_MAX_OVERLAYS)];
-    int n = 0;
-
-    /* Regions sample the game surface texture directly */
-    float tu = 1.0f / g_d3d9.tex_width;
-    float tv = 1.0f / g_d3d9.tex_height;
-
-    for (int i = 0; i < region_count; i++)
-    {
-        const HUDREGION* r = hud_region(i);
-
-        d3d9_hud_quad(
-            &vertices[n],
-            r->dst_l, r->dst_t, r->dst_r, r->dst_b,
-            r->src_l * tu, r->src_t * tv, r->src_r * tu, r->src_b * tv);
-
-        n += 4;
-    }
-
-    /* Overlays sample their own colour-keyed ARGB texture */
-    g_d3d9.hud_overlay_vertex_start = n;
-
+    /* Overlays have their own colour-keyed ARGB texture, all other parts are drawn from the game surface */
     for (int i = 0; i < overlay_count; i++)
     {
         const HUDOVERLAY* o = hud_overlay(i);
@@ -746,12 +689,6 @@ static void d3d9_update_hud_vertices()
         g_d3d9.hud_overlay_tex_w[i] = tex_w;
         g_d3d9.hud_overlay_tex_h[i] = tex_h;
 
-        d3d9_hud_quad(
-            &vertices[n],
-            o->rect.dst_l, o->rect.dst_t, o->rect.dst_r, o->rect.dst_b,
-            0.0f, 0.0f, (float)w / tex_w, (float)h / tex_h);
-
-        n += 4;
         g_d3d9.hud_overlay_count++;
     }
 
@@ -765,25 +702,11 @@ static void d3d9_update_hud_vertices()
             g_d3d9.hud_cursor_tex = NULL;
         }
     }
-
-    void* data;
-    if (n && SUCCEEDEDX(IDirect3DVertexBuffer9_Lock(g_d3d9.hud_vertex_buf, 0, 0, (void**)&data, 0)))
-    {
-        memcpy(data, vertices, sizeof(CUSTOMVERTEX) * n);
-        IDirect3DVertexBuffer9_Unlock(g_d3d9.hud_vertex_buf);
-
-        g_d3d9.hud_vertex_count = n;
-    }
-    else if (n)
-    {
-        d3d9_release_hud_overlays();
-    }
 }
 
-/* Find an open page or dialog. Must be called with g_ddraw.cs held. */
-static void d3d9_update_hud_dialog()
+/* Find what is enlarged in this frame. Must be called with g_ddraw.cs held. */
+static void d3d9_update_hud_view()
 {
-    HUDDIALOG d;
     BOOL usable = g_ddraw.bpp == 8 && g_ddraw.primary && g_ddraw.primary->palette;
 
     hud_dialog_update(
@@ -791,65 +714,7 @@ static void d3d9_update_hud_dialog()
         usable ? (int)g_ddraw.primary->pitch : 0,
         usable ? g_ddraw.primary->palette->data_rgb : NULL);
 
-    HUDPAGE page;
-
-    g_d3d9.hud_page_visible = hud_page(&page);
-    g_d3d9.hud_page_count = g_d3d9.hud_page_visible ? page.count : 0;
-    g_d3d9.hud_page_scale = page.scale;
-
-    for (int i = 0; i < g_d3d9.hud_page_count; i++)
-    {
-        const HUDREGION* r = &page.parts[i];
-        CUSTOMVERTEX* v = g_d3d9.hud_page_fan[i];
-
-        d3d9_hud_quad(
-            v,
-            r->dst_l, r->dst_t, r->dst_r, r->dst_b,
-            (float)r->src_l / g_d3d9.tex_width, (float)r->src_t / g_d3d9.tex_height,
-            (float)r->src_r / g_d3d9.tex_width, (float)r->src_b / g_d3d9.tex_height);
-
-        /* triangle strip -> fan order */
-        CUSTOMVERTEX last = v[2];
-        v[2] = v[3];
-        v[3] = last;
-    }
-
-    g_d3d9.hud_dialog_visible = hud_dialog(&d);
-
-    if (!g_d3d9.hud_dialog_visible)
-        return;
-
-    g_d3d9.hud_dialog_scale = d.scale;
-
-    /* clockwise outline, three points per corner to leave out what shows behind rounded ones */
-    float w = (float)(d.rect.src_r - d.rect.src_l);
-    float h = (float)(d.rect.src_b - d.rect.src_t);
-    float a = (float)d.radius;
-    float b = a / 3.0f;
-
-    const float outline[12][2] =
-    {
-        { 0, a },     { b, b },         { a, 0 },
-        { w - a, 0 }, { w - b, b },     { w, a },
-        { w, h - a }, { w - b, h - b }, { w - a, h },
-        { a, h },     { b, h - b },     { 0, h - a },
-    };
-
-    /* game pixels -> backbuffer pixels */
-    float sx = (float)g_ddraw.render.viewport.width / g_ddraw.width;
-    float sy = (float)g_ddraw.render.viewport.height / g_ddraw.height;
-
-    for (int i = 0; i < 12; i++)
-    {
-        CUSTOMVERTEX* v = &g_d3d9.hud_dialog_fan[i];
-
-        v->x = g_ddraw.render.viewport.x + (d.rect.dst_l + outline[i][0] * d.scale) * sx - 0.5f;
-        v->y = g_ddraw.render.viewport.y + (d.rect.dst_t + outline[i][1] * d.scale) * sy - 0.5f;
-        v->z = 0.0f;
-        v->rhw = 1.0f;
-        v->u = (d.rect.src_l + outline[i][0]) / g_d3d9.tex_width;
-        v->v = (d.rect.src_t + outline[i][1]) / g_d3d9.tex_height;
-    }
+    hud_view(&g_d3d9.hud_view);
 }
 
 /*
@@ -944,7 +809,7 @@ static void d3d9_update_hud_cursor()
 
     IDirect3DTexture9_UnlockRect(g_d3d9.hud_cursor_tex, 0);
 
-    float scale = in_dialog ? dlg.scale : 1.0f;
+    float scale = in_dialog ? dlg.rect.scale : 1.0f;
 
     g_d3d9.hud_cursor_dst_x = in_dialog ? dlg.rect.dst_l + (box.left - dlg.rect.src_l) * scale : (float)box.left;
     g_d3d9.hud_cursor_dst_y = in_dialog ? dlg.rect.dst_t + (box.top - dlg.rect.src_t) * scale : (float)box.top;
@@ -1005,7 +870,8 @@ static void d3d9_update_hud_blit_overlay(int i, const DWORD* lut, int w, int h)
  */
 static void d3d9_update_hud_overlays()
 {
-    if (!g_d3d9.hud_overlay_count || !g_ddraw.primary || !g_ddraw.primary->palette || g_ddraw.bpp != 8)
+    /* a page replaces them */
+    if (!g_d3d9.hud_overlay_count || g_d3d9.hud_view.page || !g_ddraw.primary || !g_ddraw.primary->palette || g_ddraw.bpp != 8)
         return;
 
     const RGBQUAD* pal = g_ddraw.primary->palette->data_rgb;
@@ -1080,15 +946,43 @@ static void d3d9_update_hud_overlays()
 }
 
 /*
- * Draw parts of the game surface enlarged by `scale`: same textures as the main quad;
- * the bilinear palette shader for smooth scaling. Draws the first `count` vertices of
- * the current stream as quads, or of `fan` (if not NULL, resets stream 0) as one polygon.
+ * Draw a part of the game surface enlarged: same textures as the main quad; the bilinear
+ * palette shader for smooth scaling. Resets stream 0, restored by the caller.
  */
-static void d3d9_draw_hud_surface(float scale, int count, const CUSTOMVERTEX* fan)
+static void d3d9_draw_hud_part(const HUDREGION* r, int radius)
 {
+    /* clockwise outline, three points per corner to leave out what shows behind rounded ones */
+    float w = (float)(r->src_r - r->src_l);
+    float h = (float)(r->src_b - r->src_t);
+    float a = (float)radius;
+    float b = a / 3.0f;
+
+    const float outline[12][2] =
+    {
+        { 0, a },     { b, b },         { a, 0 },
+        { w - a, 0 }, { w - b, b },     { w, a },
+        { w, h - a }, { w - b, h - b }, { w - a, h },
+        { a, h },     { b, h - b },     { 0, h - a },
+    };
+
+    /* game pixels -> backbuffer pixels */
+    float sx = (float)g_ddraw.render.viewport.width / g_ddraw.width;
+    float sy = (float)g_ddraw.render.viewport.height / g_ddraw.height;
+    CUSTOMVERTEX fan[ARRAYSIZE(outline)];
+
+    for (int i = 0; i < ARRAYSIZE(outline); i++)
+    {
+        fan[i].x = g_ddraw.render.viewport.x + (r->dst_l + outline[i][0] * r->scale) * sx - 0.5f;
+        fan[i].y = g_ddraw.render.viewport.y + (r->dst_t + outline[i][1] * r->scale) * sy - 0.5f;
+        fan[i].z = 0.0f;
+        fan[i].rhw = 1.0f;
+        fan[i].u = (r->src_l + outline[i][0]) / g_d3d9.tex_width;
+        fan[i].v = (r->src_t + outline[i][1]) / g_d3d9.tex_height;
+    }
+
     IDirect3DPixelShader9* old_ps = NULL;
 
-    if (hud_smooth(scale) && g_ddraw.bpp == 8 && g_d3d9.pixel_shader_upscale)
+    if (hud_smooth(r->scale) && g_ddraw.bpp == 8 && g_d3d9.pixel_shader_upscale)
     {
         float texture_size[4] = { (float)g_d3d9.tex_width, (float)g_d3d9.tex_height, 0, 0 };
 
@@ -1097,19 +991,24 @@ static void d3d9_draw_hud_surface(float scale, int count, const CUSTOMVERTEX* fa
         IDirect3DDevice9_SetPixelShaderConstantF(g_d3d9.device, 0, texture_size, 1);
     }
 
-    for (int i = 0; !fan && i < count; i += 4)
-    {
-        IDirect3DDevice9_DrawPrimitive(g_d3d9.device, D3DPT_TRIANGLESTRIP, i, 2);
-    }
-
-    if (fan)
-        IDirect3DDevice9_DrawPrimitiveUP(g_d3d9.device, D3DPT_TRIANGLEFAN, count - 2, fan, sizeof(CUSTOMVERTEX));
+    IDirect3DDevice9_DrawPrimitiveUP(g_d3d9.device, D3DPT_TRIANGLEFAN, ARRAYSIZE(fan) - 2, fan, sizeof(CUSTOMVERTEX));
 
     if (old_ps)
     {
         IDirect3DDevice9_SetPixelShader(g_d3d9.device, old_ps);
         IDirect3DPixelShader9_Release(old_ps);
     }
+}
+
+/* Draw the left top w * h pixels of a colour-keyed texture enlarged. Resets stream 0. */
+static void d3d9_draw_hud_sprite(IDirect3DTexture9* tex, int tex_w, int tex_h, int w, int h, float x, float y, float scale)
+{
+    CUSTOMVERTEX quad[4];
+
+    d3d9_hud_quad(quad, x, y, x + w * scale, y + h * scale, 0.0f, 0.0f, (float)w / tex_w, (float)h / tex_h);
+
+    IDirect3DDevice9_SetTexture(g_d3d9.device, 0, (IDirect3DBaseTexture9*)tex);
+    IDirect3DDevice9_DrawPrimitiveUP(g_d3d9.device, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(CUSTOMVERTEX));
 }
 
 /* Draw the overlays, or the cursor patch: fixed function, alpha tested ARGB textures. */
@@ -1145,27 +1044,20 @@ static void d3d9_draw_hud_sprites(BOOL cursor)
         if (!g_d3d9.hud_overlay_visible[i])
             continue;
 
-        IDirect3DDevice9_SetTexture(g_d3d9.device, 0, (IDirect3DBaseTexture9*)g_d3d9.hud_overlay_tex[i]);
-        IDirect3DDevice9_DrawPrimitive(
-            g_d3d9.device, D3DPT_TRIANGLESTRIP, g_d3d9.hud_overlay_vertex_start + i * 4, 2);
+        const HUDREGION* r = &hud_overlay(i)->rect;
+
+        d3d9_draw_hud_sprite(
+            g_d3d9.hud_overlay_tex[i], g_d3d9.hud_overlay_tex_w[i], g_d3d9.hud_overlay_tex_h[i],
+            r->src_r - r->src_l, r->src_b - r->src_t, r->dst_l, r->dst_t, r->scale);
     }
 
-    /* DrawPrimitiveUP resets stream 0, restored by the caller */
     if (cursor)
     {
         const RECT* b = &g_d3d9.hud_cursor_rect;
-        float x = g_d3d9.hud_cursor_dst_x;
-        float y = g_d3d9.hud_cursor_dst_y;
-        CUSTOMVERTEX quad[4];
 
-        d3d9_hud_quad(
-            quad,
-            x, y,
-            x + (b->right - b->left) * g_d3d9.hud_cursor_scale, y + (b->bottom - b->top) * g_d3d9.hud_cursor_scale,
-            0.0f, 0.0f, (b->right - b->left) / 256.0f, (b->bottom - b->top) / 256.0f);
-
-        IDirect3DDevice9_SetTexture(g_d3d9.device, 0, (IDirect3DBaseTexture9*)g_d3d9.hud_cursor_tex);
-        IDirect3DDevice9_DrawPrimitiveUP(g_d3d9.device, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(CUSTOMVERTEX));
+        d3d9_draw_hud_sprite(
+            g_d3d9.hud_cursor_tex, 256, 256,
+            b->right - b->left, b->bottom - b->top, g_d3d9.hud_cursor_dst_x, g_d3d9.hud_cursor_dst_y, g_d3d9.hud_cursor_scale);
     }
 
     IDirect3DDevice9_SetRenderState(g_d3d9.device, D3DRS_ALPHATESTENABLE, FALSE);
@@ -1196,43 +1088,34 @@ static void d3d9_draw_hud()
         (g_ddraw.render.viewport.width != (int)g_ddraw.width || g_ddraw.render.viewport.height != (int)g_ddraw.height ||
             g_ddraw.render.viewport.x || g_ddraw.render.viewport.y);
 
-    if ((!g_d3d9.hud_vertex_count && !g_d3d9.hud_dialog_visible && !g_d3d9.hud_page_visible) ||
+    const HUDVIEW* view = &g_d3d9.hud_view;
+
+    if ((!view->count && !g_d3d9.hud_overlay_count) ||
         unstretched_differs ||
         InterlockedExchangeAdd(&g_ddraw.upscale_hack_active, 0))
     {
         return;
     }
 
-    /* An open page replaces everything else but a dialog */
-    if (g_d3d9.hud_page_visible)
-    {
-        for (int i = 0; i < g_d3d9.hud_page_count; i++)
-            d3d9_draw_hud_surface(g_d3d9.hud_page_scale, 4, g_d3d9.hud_page_fan[i]);
+    int dialog = view->dialog ? view->count - 1 : view->count;
 
-        if (g_d3d9.hud_dialog_visible)
-            d3d9_draw_hud_surface(g_d3d9.hud_dialog_scale, ARRAYSIZE(g_d3d9.hud_dialog_fan), g_d3d9.hud_dialog_fan);
-
-        IDirect3DDevice9_SetStreamSource(g_d3d9.device, 0, g_d3d9.vertex_buf, 0, sizeof(CUSTOMVERTEX));
-        return;
-    }
-
-    IDirect3DDevice9_SetStreamSource(g_d3d9.device, 0, g_d3d9.hud_vertex_buf, 0, sizeof(CUSTOMVERTEX));
-
-    d3d9_draw_hud_surface(hud_scale(), g_d3d9.hud_overlay_vertex_start, NULL);
+    for (int i = 0; i < dialog; i++)
+        d3d9_draw_hud_part(&view->parts[i], 0);
 
     BOOL any_overlay = FALSE;
 
-    for (int i = 0; i < g_d3d9.hud_overlay_count; i++)
+    for (int i = 0; i < g_d3d9.hud_overlay_count && !view->page; i++)
         any_overlay |= g_d3d9.hud_overlay_visible[i];
 
     if (any_overlay)
         d3d9_draw_hud_sprites(FALSE);
 
     /* An open dialog covers the rest of the HUD, and the cursor patch everything */
-    if (g_d3d9.hud_dialog_visible)
-        d3d9_draw_hud_surface(g_d3d9.hud_dialog_scale, ARRAYSIZE(g_d3d9.hud_dialog_fan), g_d3d9.hud_dialog_fan);
+    if (view->dialog)
+        d3d9_draw_hud_part(&view->parts[dialog], view->radius);
 
-    if (g_d3d9.hud_cursor_visible)
+    /* the game shows the system cursor on a page */
+    if (g_d3d9.hud_cursor_visible && !view->page)
         d3d9_draw_hud_sprites(TRUE);
 
     IDirect3DDevice9_SetStreamSource(g_d3d9.device, 0, g_d3d9.vertex_buf, 0, sizeof(CUSTOMVERTEX));
@@ -1343,9 +1226,9 @@ DWORD WINAPI d3d9_render_main(void)
                 }
             }
 
-            d3d9_update_hud_vertices();
+            d3d9_update_hud_layout();
+            d3d9_update_hud_view();
             d3d9_update_hud_overlays();
-            d3d9_update_hud_dialog();
             d3d9_update_hud_cursor();
 
             if (g_config.fixchilds)

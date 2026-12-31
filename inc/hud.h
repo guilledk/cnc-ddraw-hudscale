@@ -105,15 +105,12 @@ typedef struct HUDREGION
     int src_l, src_t, src_r, src_b;
     /* destination rectangle in game pixels after scaling (and moving) */
     float dst_l, dst_t, dst_r, dst_b;
-    /* anchor point in game pixels (before moving) */
-    float ax, ay;
+    float scale;
 } HUDREGION;
 
 typedef struct HUDDIALOG
 {
     HUDREGION rect;
-    /* hud_scale, or less if the enlarged dialog would not fit the screen */
-    float scale;
     /* rounded corners, in game pixels before scaling */
     int radius;
 } HUDDIALOG;
@@ -158,19 +155,21 @@ void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
 int hud_dialog(HUDDIALOG* out);
 
 /*
- * The enlarged parts of the open page or form, later ones are on top, without those that
- * are behind a dialog. Returns FALSE if no page or form is open.
+ * Everything that is enlarged right now, later parts are on top: the regions, or instead of
+ * them the parts of an open page or form, and then an open dialog.
  */
 #define HUD_MAX_PAGE_PARTS 24
 
-typedef struct HUDPAGE
+typedef struct HUDVIEW
 {
-    float scale;
+    int page;       /* TRUE if the parts are those of a page, which also replaces the overlays */
+    int dialog;     /* TRUE if the last part is a dialog */
+    int radius;     /* rounded corners of the dialog, in game pixels before scaling */
     int count;
-    HUDREGION parts[HUD_MAX_PAGE_PARTS];
-} HUDPAGE;
+    HUDREGION parts[HUD_MAX_PAGE_PARTS + 1];
+} HUDVIEW;
 
-int hud_page(HUDPAGE* out);
+void hud_view(HUDVIEW* out);
 
 /*
  * Text inputs of a dialog are real edit controls on top of the game window, which would be
@@ -195,9 +194,6 @@ int hud_configured();
 
 /* TRUE if something enlarged by `scale` should be filtered smoothly (hud_filter, or auto for non whole factors). */
 int hud_smooth(float scale);
-
-int hud_region_count();
-const HUDREGION* hud_region(int i);
 
 const HUDCURSOR* hud_cursor();
 

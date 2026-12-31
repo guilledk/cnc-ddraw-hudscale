@@ -47,6 +47,13 @@ typedef struct HUDDIALOGCFG
     int radius;
 } HUDDIALOGCFG;
 
+typedef struct HUDPAGE
+{
+    float scale;
+    int count;
+    HUDREGION parts[HUD_MAX_PAGE_PARTS];
+} HUDPAGE;
+
 static struct
 {
     float cfg_scale;  /* 0 = auto (from the resolution) */
@@ -84,6 +91,7 @@ static void hud_page_close();
 static int hud_page_configured();
 static void hud_label_add(const unsigned char* bits, int pitch, const RECT* rc);
 static int hud_page_is_open();
+static int hud_page(HUDPAGE* out);
 static int hud_page_on_surface(const unsigned char* bits, int pitch);
 static volatile LONG g_mouse_display_x;
 static volatile LONG g_mouse_display_y;
@@ -364,16 +372,17 @@ static BOOL hud_resolve_rect(const HUDRECTCFG* c, int width, int height, HUDREGI
     int col = c->anchor % 3;
     int row = c->anchor / 3;
 
-    r->ax = col == 0 ? (float)r->src_l : col == 1 ? (r->src_l + r->src_r) / 2.0f : (float)r->src_r;
-    r->ay = row == 0 ? (float)r->src_t : row == 1 ? (r->src_t + r->src_b) / 2.0f : (float)r->src_b;
+    float ax = col == 0 ? (float)r->src_l : col == 1 ? (r->src_l + r->src_r) / 2.0f : (float)r->src_r;
+    float ay = row == 0 ? (float)r->src_t : row == 1 ? (r->src_t + r->src_b) / 2.0f : (float)r->src_b;
 
     float dx = c->dx_scaled ? c->dx * (g_hud.scale - 1.0f) : (float)c->dx;
     float dy = c->dy_scaled ? c->dy * (g_hud.scale - 1.0f) : (float)c->dy;
 
-    r->dst_l = r->ax + (r->src_l - r->ax) * g_hud.scale + dx;
-    r->dst_t = r->ay + (r->src_t - r->ay) * g_hud.scale + dy;
-    r->dst_r = r->ax + (r->src_r - r->ax) * g_hud.scale + dx;
-    r->dst_b = r->ay + (r->src_b - r->ay) * g_hud.scale + dy;
+    r->dst_l = ax + (r->src_l - ax) * g_hud.scale + dx;
+    r->dst_t = ay + (r->src_t - ay) * g_hud.scale + dy;
+    r->dst_r = ax + (r->src_r - ax) * g_hud.scale + dx;
+    r->dst_b = ay + (r->src_b - ay) * g_hud.scale + dy;
+    r->scale = g_hud.scale;
 
     return TRUE;
 }
@@ -448,8 +457,8 @@ int hud_update(int width, int height)
         float dx = c->dx_scaled ? c->dx * (g_hud.scale - 1.0f) : (float)c->dx;
 
         /* round up: a slight overlap is hidden by the later region, a gap would show */
-        r->src_r = max(r->src_l + 1, min(width, (int)ceilf(r->ax + (target - dx - r->ax) / g_hud.scale)));
-        r->dst_r = r->ax + (r->src_r - r->ax) * g_hud.scale + dx;
+        r->src_r = max(r->src_l + 1, min(width, (int)ceilf(r->src_l + (target - dx - r->src_l) / g_hud.scale)));
+        r->dst_r = r->src_l + (r->src_r - r->src_l) * g_hud.scale + dx;
 
         TRACE("hud: region %d fit to src_r=%d dst_r=%.1f\n", i, r->src_r, r->dst_r);
     }
@@ -550,16 +559,6 @@ float hud_scale()
     return g_hud.scale;
 }
 
-int hud_region_count()
-{
-    return hud_active() ? g_hud.region_count : 0;
-}
-
-const HUDREGION* hud_region(int i)
-{
-    return &g_hud.regions[i];
-}
-
 int hud_overlay_count()
 {
     return hud_active() ? g_hud.overlay_count : 0;
@@ -568,23 +567,6 @@ int hud_overlay_count()
 const HUDOVERLAY* hud_overlay(int i)
 {
     return &g_hud.overlays[i];
-}
-
-int hud_cursor_over_regions(int x, int y)
-{
-    if (!hud_active())
-        return FALSE;
-
-    /* Mapped cursor positions over an enlarged region always land in its source rect */
-    for (int i = 0; i < g_hud.region_count; i++)
-    {
-        const HUDREGION* r = &g_hud.regions[i];
-
-        if (x >= r->src_l && x < r->src_r && y >= r->src_t && y < r->src_b)
-            return TRUE;
-    }
-
-    return FALSE;
 }
 
 static int hud_in_dst(const HUDREGION* r, float px, float py)
@@ -597,6 +579,52 @@ static int hud_in_src(const HUDREGION* r, int x, int y)
     return x >= r->src_l && x < r->src_r && y >= r->src_t && y < r->src_b;
 }
 
+int hud_cursor_over_regions(int x, int y)
+{
+    /* Mapped cursor positions over an enlarged region always land in its source rect */
+    for (int i = 0; hud_active() && i < g_hud.region_count; i++)
+    {
+        if (hud_in_src(&g_hud.regions[i], x, y))
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+void hud_view(HUDVIEW* out)
+{
+    HUDPAGE page;
+    HUDDIALOG dlg;
+
+    memset(out, 0, sizeof(*out));
+
+    if (!hud_active())
+        return;
+
+    out->page = hud_page(&page);
+    out->count = out->page ? page.count : g_hud.region_count;
+    memcpy(out->parts, out->page ? page.parts : g_hud.regions, out->count * sizeof(HUDREGION));
+
+    if (hud_dialog(&dlg))
+    {
+        out->dialog = TRUE;
+        out->radius = dlg.radius;
+        out->parts[out->count++] = dlg.rect;
+    }
+}
+
+/* The part of the view on top at a point on the screen, or NULL */
+static const HUDREGION* hud_part_at(const HUDVIEW* view, float px, float py)
+{
+    for (int i = view->count - 1; i >= 0; i--)
+    {
+        if (hud_in_dst(&view->parts[i], px, py))
+            return &view->parts[i];
+    }
+
+    return NULL;
+}
+
 void hud_display_to_game(int* x, int* y)
 {
     if (!hud_active())
@@ -604,73 +632,23 @@ void hud_display_to_game(int* x, int* y)
 
     float px = *x + 0.5f;
     float py = *y + 0.5f;
-    HUDDIALOG dlg;
-    HUDPAGE page;
     BOOL moved = InterlockedExchange(&g_mouse_display_x, *x) != *x;
 
     moved |= InterlockedExchange(&g_mouse_display_y, *y) != *y;
 
-    BOOL have_page = hud_page(&page);
+    HUDVIEW view;
+    hud_view(&view);
 
-    if (have_page && moved)
+    if (view.page && moved)
         ReleaseSemaphore(g_ddraw.render.sem, 1, NULL); /* the game may be paused: redraw for the new view */
 
-    /* An open dialog covers everything else */
-    if (hud_dialog(&dlg) && hud_in_dst(&dlg.rect, px, py))
+    const HUDREGION* r = hud_part_at(&view, px, py);
+
+    if (r)
     {
-        const HUDREGION* r = &dlg.rect;
-
-        *x = max(r->src_l, min(r->src_r - 1, r->src_l + (int)floorf((px - r->dst_l) / dlg.scale)));
-        *y = max(r->src_t, min(r->src_b - 1, r->src_t + (int)floorf((py - r->dst_t) / dlg.scale)));
-        return;
+        *x = max(r->src_l, min(r->src_r - 1, r->src_l + (int)floorf((px - r->dst_l) / r->scale)));
+        *y = max(r->src_t, min(r->src_b - 1, r->src_t + (int)floorf((py - r->dst_t) / r->scale)));
     }
-
-    for (int i = page.count - 1; have_page && i >= 0; i--)
-    {
-        const HUDREGION* r = &page.parts[i];
-
-        if (hud_in_dst(r, px, py))
-        {
-            *x = max(r->src_l, min(r->src_r - 1, r->src_l + (int)floorf((px - r->dst_l) / page.scale)));
-            *y = max(r->src_t, min(r->src_b - 1, r->src_t + (int)floorf((py - r->dst_t) / page.scale)));
-            return;
-        }
-    }
-
-    if (have_page)
-        return;
-
-    /* Later regions are drawn on top, so test them first */
-    for (int i = g_hud.region_count - 1; i >= 0; i--)
-    {
-        const HUDREGION* r = &g_hud.regions[i];
-
-        if (px >= r->dst_l && px < r->dst_r && py >= r->dst_t && py < r->dst_b)
-        {
-            int gx = (int)floorf(r->ax + (px - r->ax) / g_hud.scale);
-            int gy = (int)floorf(r->ay + (py - r->ay) / g_hud.scale);
-
-            *x = max(r->src_l, min(r->src_r - 1, gx));
-            *y = max(r->src_t, min(r->src_b - 1, gy));
-            return;
-        }
-    }
-}
-
-static int hud_in_any_dst(const HUDDIALOG* dlg, float px, float py)
-{
-    if (dlg && hud_in_dst(&dlg->rect, px, py))
-        return TRUE;
-
-    for (int i = 0; i < g_hud.region_count; i++)
-    {
-        const HUDREGION* r = &g_hud.regions[i];
-
-        if (px >= r->dst_l && px < r->dst_r && py >= r->dst_t && py < r->dst_b)
-            return TRUE;
-    }
-
-    return FALSE;
 }
 
 void hud_game_to_display(int* x, int* y)
@@ -681,46 +659,18 @@ void hud_game_to_display(int* x, int* y)
     int w = InterlockedExchangeAdd(&g_hud.width, 0);
     int h = InterlockedExchangeAdd(&g_hud.height, 0);
 
-    HUDPAGE page;
-    BOOL have_page = hud_page(&page);
+    HUDVIEW view;
+    hud_view(&view);
 
-    for (int i = page.count - 1; have_page && i >= 0; i--)
+    /* A point inside the source of a part shows up inside its enlarged copy */
+    for (int i = view.count - 1; i >= 0; i--)
     {
-        const HUDREGION* r = &page.parts[i];
+        const HUDREGION* r = &view.parts[i];
 
         if (hud_in_src(r, *x, *y))
         {
-            *x = max(0, min(w - 1, (int)floorf(r->dst_l + (*x + 0.5f - r->src_l) * page.scale)));
-            *y = max(0, min(h - 1, (int)floorf(r->dst_t + (*y + 0.5f - r->src_t) * page.scale)));
-            return;
-        }
-    }
-
-    HUDDIALOG dlg;
-    int have_dlg = hud_dialog(&dlg);
-
-    if (have_dlg && hud_in_src(&dlg.rect, *x, *y))
-    {
-        *x = max(0, min(w - 1, (int)floorf(dlg.rect.dst_l + (*x + 0.5f - dlg.rect.src_l) * dlg.scale)));
-        *y = max(0, min(h - 1, (int)floorf(dlg.rect.dst_t + (*y + 0.5f - dlg.rect.src_t) * dlg.scale)));
-        return;
-    }
-
-    if (have_page)
-        return;
-
-    /* A point inside a region's source shows up inside its enlarged copy */
-    for (int i = g_hud.region_count - 1; i >= 0; i--)
-    {
-        const HUDREGION* r = &g_hud.regions[i];
-
-        if (*x >= r->src_l && *x < r->src_r && *y >= r->src_t && *y < r->src_b)
-        {
-            float dx = r->ax + (*x + 0.5f - r->ax) * g_hud.scale;
-            float dy = r->ay + (*y + 0.5f - r->ay) * g_hud.scale;
-
-            *x = max(0, min(w - 1, (int)floorf(dx)));
-            *y = max(0, min(h - 1, (int)floorf(dy)));
+            *x = max(0, min(w - 1, (int)floorf(r->dst_l + (*x + 0.5f - r->src_l) * r->scale)));
+            *y = max(0, min(h - 1, (int)floorf(r->dst_t + (*y + 0.5f - r->src_t) * r->scale)));
             return;
         }
     }
@@ -731,17 +681,17 @@ void hud_game_to_display(int* x, int* y)
      * position: move it to the nearest point just outside the enlarged region,
      * otherwise reading it back would land inside the HUD and the cursor jumps.
      */
-    if (!hud_in_any_dst(have_dlg ? &dlg : NULL, *x + 0.5f, *y + 0.5f))
+    if (view.page || !hud_part_at(&view, *x + 0.5f, *y + 0.5f))
         return;
 
     int best_x = *x, best_y = *y;
     int best_d = INT_MAX;
 
-    for (int i = have_dlg ? -1 : 0; i < g_hud.region_count; i++)
+    for (int i = view.count - 1; i >= 0; i--)
     {
-        const HUDREGION* r = i < 0 ? &dlg.rect : &g_hud.regions[i];
+        const HUDREGION* r = &view.parts[i];
 
-        if (!(*x + 0.5f >= r->dst_l && *x + 0.5f < r->dst_r && *y + 0.5f >= r->dst_t && *y + 0.5f < r->dst_b))
+        if (!hud_in_dst(r, *x + 0.5f, *y + 0.5f))
             continue;
 
         int cand[4][2] =
@@ -756,7 +706,7 @@ void hud_game_to_display(int* x, int* y)
         {
             int cx = cand[c][0], cy = cand[c][1];
 
-            if (cx < 0 || cy < 0 || cx >= w || cy >= h || hud_in_any_dst(have_dlg ? &dlg : NULL, cx + 0.5f, cy + 0.5f))
+            if (cx < 0 || cy < 0 || cx >= w || cy >= h || hud_part_at(&view, cx + 0.5f, cy + 0.5f))
                 continue;
 
             int d = abs(cx - *x) + abs(cy - *y);
@@ -859,29 +809,20 @@ const HUDCURSOR* hud_cursor()
 
 int hud_point_hidden(int x, int y)
 {
-    if (!hud_active())
-        return FALSE;
+    HUDVIEW view;
+    hud_view(&view);
 
-    HUDDIALOG dlg;
-
-    if (hud_dialog(&dlg))
+    for (int i = view.count - 1; i >= 0; i--)
     {
-        if (hud_in_src(&dlg.rect, x, y))
+        if (hud_in_src(&view.parts[i], x, y))
             return FALSE;
 
-        if (hud_in_dst(&dlg.rect, x + 0.5f, y + 0.5f))
+        /* a dialog covers the rest */
+        if (view.dialog && i == view.count - 1 && hud_in_dst(&view.parts[i], x + 0.5f, y + 0.5f))
             return TRUE;
     }
 
-    for (int i = 0; i < g_hud.region_count; i++)
-    {
-        const HUDREGION* r = &g_hud.regions[i];
-
-        if (x >= r->src_l && x < r->src_r && y >= r->src_t && y < r->src_b)
-            return FALSE;
-    }
-
-    return hud_in_any_dst(NULL, x + 0.5f, y + 0.5f);
+    return hud_part_at(&view, x + 0.5f, y + 0.5f) != NULL;
 }
 
 /* ---- blit capture ("blit" overlays) ---- */
@@ -1720,6 +1661,10 @@ static void hud_page_set(const HUDPAGE* page, const POINT* hidden)
 
     g_page.open = TRUE;
     g_page.page = *page;
+
+    for (int i = 0; i < page->count; i++)
+        g_page.page.parts[i].scale = page->scale;
+
     memcpy(g_page.hidden, hidden, sizeof(g_page.hidden));
 
     hud_cap_unlock();
@@ -1984,7 +1929,11 @@ static void hud_page_close()
         hud_log("page closed");
 }
 
-int hud_page(HUDPAGE* out)
+/*
+ * The enlarged parts of the open page or form, without those that are behind a dialog.
+ * Returns FALSE if none is open.
+ */
+static int hud_page(HUDPAGE* out)
 {
     out->count = 0;
 
@@ -2048,7 +1997,7 @@ static void hud_dialog_set(const RECT* rc, int radius)
         float screen_w = (float)InterlockedExchangeAdd(&g_hud.width, 0);
         float screen_h = (float)InterlockedExchangeAdd(&g_hud.height, 0);
 
-        d.scale = min(g_hud.scale, min(screen_w / w, screen_h / h));
+        d.rect.scale = min(g_hud.scale, min(screen_w / w, screen_h / h));
 
         d.radius = min(radius, min(rc->right - rc->left, rc->bottom - rc->top) / 2);
 
@@ -2056,15 +2005,13 @@ static void hud_dialog_set(const RECT* rc, int radius)
         d.rect.src_t = rc->top;
         d.rect.src_r = rc->right;
         d.rect.src_b = rc->bottom;
-        d.rect.ax = (rc->left + rc->right) / 2.0f;
-        d.rect.ay = (rc->top + rc->bottom) / 2.0f;
 
-        w *= d.scale;
-        h *= d.scale;
+        w *= d.rect.scale;
+        h *= d.rect.scale;
 
-        /* whole pixels keep the text sharp */
-        d.rect.dst_l = floorf(max(0.0f, min(screen_w - w, d.rect.ax - w / 2.0f)));
-        d.rect.dst_t = floorf(max(0.0f, min(screen_h - h, d.rect.ay - h / 2.0f)));
+        /* around its centre, whole pixels keep the text sharp */
+        d.rect.dst_l = floorf(max(0.0f, min(screen_w - w, (rc->left + rc->right - w) / 2.0f)));
+        d.rect.dst_t = floorf(max(0.0f, min(screen_h - h, (rc->top + rc->bottom - h) / 2.0f)));
         d.rect.dst_r = d.rect.dst_l + w;
         d.rect.dst_b = d.rect.dst_t + h;
     }
@@ -2083,7 +2030,7 @@ static void hud_dialog_set(const RECT* rc, int radius)
         hud_log(
             "dialog src=(%ld,%ld)-(%ld,%ld) dst=(%.0f,%.0f)-(%.0f,%.0f) scale=%.2f",
             rc->left, rc->top, rc->right, rc->bottom,
-            d.rect.dst_l, d.rect.dst_t, d.rect.dst_r, d.rect.dst_b, d.scale);
+            d.rect.dst_l, d.rect.dst_t, d.rect.dst_r, d.rect.dst_b, d.rect.scale);
     }
     else if (changed)
     {
