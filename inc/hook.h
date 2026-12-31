@@ -18,7 +18,7 @@ typedef struct HOOKLISTDATA {
     HMODULE mod;
 } HOOKLISTDATA;
 
-typedef struct HOOKLIST { char module_name[32]; HOOKLISTDATA data[38]; } HOOKLIST;
+typedef struct HOOKLIST { char module_name[32]; HOOKLISTDATA data[42]; } HOOKLIST;
 
 typedef BOOL(WINAPI* GETCURSORPOSPROC)(LPPOINT);
 typedef BOOL(WINAPI* CLIPCURSORPROC)(const RECT*);
@@ -47,6 +47,9 @@ typedef BOOL (WINAPI* SHOWWINDOWPROC)(HWND, int);
 typedef HWND(WINAPI* GETTOPWINDOWPROC)(HWND);
 typedef HWND(WINAPI* GETFOREGROUNDWINDOWPROC)();
 typedef BOOL(WINAPI* STRETCHBLTPROC)(HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
+typedef BOOL(WINAPI* TEXTOUTAPROC)(HDC, int, int, LPCSTR, int);
+typedef int(WINAPI* DRAWTEXTAPROC)(HDC, LPCSTR, int, LPRECT, UINT);
+typedef int(WINAPI* DRAWTEXTEXAPROC)(HDC, LPSTR, int, LPRECT, UINT, LPDRAWTEXTPARAMS);
 typedef BOOL(WINAPI* BITBLTPROC)(HDC, int, int, int, int, HDC, int, int, DWORD);
 
 typedef int (WINAPI* SETDIBITSTODEVICEPROC)(
@@ -115,6 +118,9 @@ extern SHOWWINDOWPROC real_ShowWindow;
 extern GETTOPWINDOWPROC real_GetTopWindow;
 extern GETFOREGROUNDWINDOWPROC real_GetForegroundWindow;
 extern STRETCHBLTPROC real_StretchBlt;
+extern TEXTOUTAPROC real_TextOutA;
+extern DRAWTEXTAPROC real_DrawTextA;
+extern DRAWTEXTEXAPROC real_DrawTextExA;
 extern BITBLTPROC real_BitBlt;
 extern SETDIBITSTODEVICEPROC real_SetDIBitsToDevice;
 extern STRETCHDIBITSPROC real_StretchDIBits;
@@ -153,6 +159,8 @@ extern HOOKLIST g_hook_hooklist[];
 
 void hook_init();
 void hook_exit();
+void hook_verify_main_iat();
+DWORD* hook_find_main_iat_slot(const char* module_name, const char* function_name);
 void hook_patch_iat(HMODULE hmod, BOOL unhook, char* module_name, char* function_name, PROC new_function);
 void hook_patch_iat_list(HMODULE hmod, BOOL unhook, HOOKLIST* hooks, BOOL is_local);
 void hook_create(HOOKLIST* hooks, BOOL initial_hook);

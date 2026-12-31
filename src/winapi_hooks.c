@@ -28,6 +28,15 @@
 
 BOOL WINAPI fake_GetCursorPos(LPPOINT lpPoint)
 {
+    if (g_config.hud_debug)
+    {
+        static LONG calls;
+        LONG n = InterlockedIncrement(&calls);
+
+        if (n <= 5 || n % 500 == 0)
+            hud_log("GetCursorPos entry #%ld ref=%d hwnd=%p width=%lu locked=%d tid=%lu", n, g_ddraw.ref ? 1 : 0, (void*)g_ddraw.hwnd, (unsigned long)g_ddraw.width, g_mouse_locked, GetCurrentThreadId());
+    }
+
     if (!g_ddraw.ref || !g_ddraw.hwnd || !g_ddraw.width)
         return real_GetCursorPos(lpPoint);
 
@@ -79,6 +88,28 @@ BOOL WINAPI fake_GetCursorPos(LPPOINT lpPoint)
         }
 
         hud_display_to_game(&x, &y);
+
+        if (g_config.hud_debug)
+        {
+            static int last_x = -1, last_y = -1, last_px = -1, last_py = -1;
+            static DWORD last_tick;
+            DWORD tick = GetTickCount();
+
+            if (abs(x - last_x) + abs(y - last_y) > 150 || tick - last_tick > 1000)
+            {
+                hud_log(
+                    "GetCursorPos screen=(%ld,%ld) client=(%ld,%ld) -> game=(%d,%d) prev_game=(%d,%d) prev_client=(%d,%d) size=%dx%d vp=%d,%d %dx%d unscale=%.4f,%.4f",
+                    realpt.x, realpt.y, pt.x, pt.y, x, y, last_x, last_y, last_px, last_py,
+                    g_ddraw.width, g_ddraw.height,
+                    g_ddraw.render.viewport.x, g_ddraw.render.viewport.y,
+                    g_ddraw.render.viewport.width, g_ddraw.render.viewport.height,
+                    g_ddraw.mouse.unscale_x, g_ddraw.mouse.unscale_y);
+
+                last_tick = tick;
+            }
+
+            last_x = x; last_y = y; last_px = pt.x; last_py = pt.y;
+        }
 
         InterlockedExchange((LONG*)&g_ddraw.cursor.x, x);
         InterlockedExchange((LONG*)&g_ddraw.cursor.y, y);
@@ -280,6 +311,8 @@ BOOL WINAPI fake_SetCursorPos(int X, int Y)
 
     pt.x += g_ddraw.mouse.x_adjust;
     pt.y += g_ddraw.mouse.y_adjust;
+
+    hud_log("SetCursorPos game=(%d,%d) client=(%ld,%ld) locked=%d size=%dx%d", X, Y, pt.x, pt.y, g_mouse_locked, g_ddraw.width, g_ddraw.height);
 
     return real_ClientToScreen(g_ddraw.hwnd, &pt) && real_SetCursorPos(pt.x, pt.y);
 }
@@ -779,6 +812,19 @@ void HandleMessage(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMa
 
             lpMsg->pt.x = x;
             lpMsg->pt.y = y;
+
+            hud_note_converted(lpMsg->message, lpMsg->lParam, (LONG)lpMsg->time);
+
+            if (g_config.hud_debug && LOWORD(lpMsg->message) == WM_MOUSEMOVE)
+            {
+                static int last_x = -1, last_y = -1;
+
+                if (abs(x - last_x) + abs(y - last_y) > 150)
+                    hud_log("PeekMessage WM_MOUSEMOVE -> game=(%d,%d) prev_game=(%d,%d) size=%dx%d", x, y, last_x, last_y, g_ddraw.width, g_ddraw.height);
+
+                last_x = x;
+                last_y = y;
+            }
 
             break;
         }
@@ -2306,4 +2352,114 @@ PGETFRAME WINAPI fake_AVIStreamGetFrameOpen(PAVISTREAM pavi, LPBITMAPINFOHEADER 
     }
 
     return real_AVIStreamGetFrameOpen(pavi, lpbiWanted);
+}
+
+/*
+ * GDI text hooks: report where text is drawn onto the game surface, so HUD "text"
+ * overlays can copy exactly the text (and not stray pixels around it). Text fully
+ * inside such an overlay is taken back out of the game image after capturing it.
+ */
+static BOOL hud_drawtext_bounds(HDC hdc, LPCSTR text, int count, const RECT* layout, UINT format, RECT* rc)
+{
+    if (!layout || (format & DT_CALCRECT))
+        return FALSE;
+
+    RECT calc = *layout;
+
+    if (!real_DrawTextA(hdc, text, count, &calc, (format | DT_CALCRECT) & ~DT_NOCLIP))
+        return FALSE;
+
+    int w = calc.right - calc.left;
+    int h = calc.bottom - calc.top;
+
+    SetRect(rc, layout->left, layout->top, layout->left + w, layout->top + h);
+
+    if (format & DT_CENTER)
+        OffsetRect(rc, ((layout->right - layout->left) - w) / 2, 0);
+    else if (format & DT_RIGHT)
+        OffsetRect(rc, (layout->right - layout->left) - w, 0);
+
+    if ((format & DT_SINGLELINE) && (format & DT_VCENTER))
+        OffsetRect(rc, 0, ((layout->bottom - layout->top) - h) / 2);
+    else if ((format & DT_SINGLELINE) && (format & DT_BOTTOM))
+        OffsetRect(rc, 0, (layout->bottom - layout->top) - h);
+
+    return TRUE;
+}
+
+static BOOL hud_textout_bounds(HDC hdc, int x, int y, LPCSTR text, int count, RECT* rc)
+{
+    SIZE size;
+    UINT align = GetTextAlign(hdc);
+
+    if (!text || count <= 0 || (align & TA_UPDATECP) || !GetTextExtentPoint32A(hdc, text, count, &size))
+        return FALSE;
+
+    SetRect(rc, x, y, x + size.cx, y + size.cy);
+
+    if ((align & TA_CENTER) == TA_CENTER)
+        OffsetRect(rc, -size.cx / 2, 0);
+    else if (align & TA_RIGHT)
+        OffsetRect(rc, -size.cx, 0);
+
+    if (align & TA_BOTTOM)
+        OffsetRect(rc, 0, -size.cy);
+    else if (align & TA_BASELINE)
+    {
+        TEXTMETRICA tm;
+
+        if (GetTextMetricsA(hdc, &tm))
+            OffsetRect(rc, 0, -tm.tmAscent);
+    }
+
+    return TRUE;
+}
+
+BOOL WINAPI fake_TextOutA(HDC hdc, int x, int y, LPCSTR lpString, int c)
+{
+    RECT rc;
+    BOOL have_rc = hud_overlay_count() && hud_textout_bounds(hdc, x, y, lpString, c, &rc);
+    void* save = have_rc ? hud_text_save(hdc, &rc) : NULL;
+
+    BOOL result = real_TextOutA(hdc, x, y, lpString, c);
+
+    if (result && have_rc)
+        hud_capture_text(hdc, &rc);
+
+    hud_text_restore(save);
+
+    return result;
+}
+
+int WINAPI fake_DrawTextA(HDC hdc, LPCSTR lpchText, int cchText, LPRECT lprc, UINT format)
+{
+    RECT rc;
+    BOOL have_rc = hud_overlay_count() && hud_drawtext_bounds(hdc, lpchText, cchText, lprc, format, &rc);
+    void* save = have_rc ? hud_text_save(hdc, &rc) : NULL;
+
+    int result = real_DrawTextA(hdc, lpchText, cchText, lprc, format);
+
+    if (result && have_rc)
+        hud_capture_text(hdc, &rc);
+
+    hud_text_restore(save);
+
+    return result;
+}
+
+int WINAPI fake_DrawTextExA(HDC hdc, LPSTR lpchText, int cchText, LPRECT lprc, UINT format, LPDRAWTEXTPARAMS lpdtp)
+{
+    /* margins/tabs from DRAWTEXTPARAMS are ignored for the bounds */
+    RECT rc;
+    BOOL have_rc = hud_overlay_count() && hud_drawtext_bounds(hdc, lpchText, cchText, lprc, format, &rc);
+    void* save = have_rc ? hud_text_save(hdc, &rc) : NULL;
+
+    int result = real_DrawTextExA(hdc, lpchText, cchText, lprc, format, lpdtp);
+
+    if (result && have_rc)
+        hud_capture_text(hdc, &rc);
+
+    hud_text_restore(save);
+
+    return result;
 }

@@ -19,7 +19,16 @@ typedef struct D3D9RENDERER
     LPDIRECT3DVERTEXBUFFER9 vertex_buf;
     LPDIRECT3DVERTEXBUFFER9 hud_vertex_buf;
     int hud_vertex_count;
+    int hud_overlay_vertex_start;
+    int hud_overlay_count;
     RECT hud_viewport;
+    IDirect3DTexture9* hud_overlay_tex[8];
+    int hud_overlay_tex_w[8];
+    int hud_overlay_tex_h[8];
+    BOOL hud_overlay_visible[8];
+    IDirect3DTexture9* hud_cursor_tex;
+    BOOL hud_cursor_visible;
+    RECT hud_cursor_rect;
     IDirect3DTexture9* surface_tex[D3D9_TEXTURE_COUNT];
     IDirect3DTexture9* palette_tex[D3D9_TEXTURE_COUNT];
     IDirect3DPixelShader9* pixel_shader;

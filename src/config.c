@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <d3d9.h>
 #include "fps_limiter.h"
 #include "config.h"
@@ -64,14 +65,26 @@ void cfg_load()
 
     /* HUD scaling */
 
-    GET_STRING("hud_scale", "0", g_config.hud_scale, sizeof(g_config.hud_scale));
+    GET_STRING("hud_scale", "auto", g_config.hud_scale, sizeof(g_config.hud_scale));
+    GET_INT(g_config.hud_size, "hud_size", 100);
+    GET_INT(g_config.hud_filter, "hud_filter", -1);
     GET_INT(g_config.hud_min_width, "hud_min_width", 1280);
+    GET_BOOL(g_config.hud_debug, "hud_debug", FALSE);
+    g_config.hud_debug = g_config.hud_debug || getenv("HUD_DEBUG") != NULL; /* eg. set by tools/swgb-harness.sh */
+    GET_STRING("hud_cursor", "", g_config.hud_cursor, sizeof(g_config.hud_cursor));
 
     for (int i = 0; i < 8; i++)
     {
         char key[32] = { 0 };
         _snprintf(key, sizeof(key) - 1, "hud_region%d", i + 1);
         GET_STRING(key, "", g_config.hud_region[i], sizeof(g_config.hud_region[i]));
+    }
+
+    for (int i = 0; i < 8; i++)
+    {
+        char key[32] = { 0 };
+        _snprintf(key, sizeof(key) - 1, "hud_overlay%d", i + 1);
+        GET_STRING(key, "", g_config.hud_overlay[i], sizeof(g_config.hud_overlay[i]));
     }
 
     hud_load_config();

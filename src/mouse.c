@@ -43,6 +43,7 @@ void mouse_lock()
         int cur_y = InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.y, 0);
 
         hud_game_to_display(&cur_x, &cur_y);
+        hud_log("%s cursor -> display=(%d,%d) size=%dx%d", __func__, cur_x, cur_y, g_ddraw.width, g_ddraw.height);
 
         real_SetCursorPos(
             g_config.adjmouse ? (int)(rc.left + (cur_x * g_ddraw.mouse.scale_x)) : rc.left + cur_x,
@@ -77,6 +78,7 @@ void mouse_unlock()
         int cur_y = InterlockedExchangeAdd((LONG*)&g_ddraw.cursor.y, 0);
 
         hud_game_to_display(&cur_x, &cur_y);
+        hud_log("%s cursor -> display=(%d,%d) size=%dx%d", __func__, cur_x, cur_y, g_ddraw.width, g_ddraw.height);
 
         real_SetCursorPos(
             (int)(rc.left + (cur_x * g_ddraw.mouse.scale_x)),

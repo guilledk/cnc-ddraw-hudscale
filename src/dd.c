@@ -6,6 +6,7 @@
 #include "hook.h"
 #include "config.h"
 #include "mouse.h"
+#include "hud.h"
 #include "keyboard.h"
 #include "wndproc.h"
 #include "render_d3d9.h"
@@ -1005,6 +1006,14 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
         g_ddraw.mouse.x_adjust = 0;
         g_ddraw.mouse.y_adjust = 0;
     }
+
+    hud_log(
+        "dd viewport: tid=%lu size=%dx%d render=%dx%d vp=%d,%d %dx%d adjust=%d,%d lock_top_left=%d",
+        GetCurrentThreadId(),
+        g_ddraw.width, g_ddraw.height, g_ddraw.render.width, g_ddraw.render.height,
+        g_ddraw.render.viewport.x, g_ddraw.render.viewport.y,
+        g_ddraw.render.viewport.width, g_ddraw.render.viewport.height,
+        g_ddraw.mouse.x_adjust, g_ddraw.mouse.y_adjust, g_config.lock_mouse_top_left);
 
     g_ddraw.mouse.rc.left = g_ddraw.mouse.x_adjust;
     g_ddraw.mouse.rc.top = g_ddraw.mouse.y_adjust;

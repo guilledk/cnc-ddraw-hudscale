@@ -53,7 +53,12 @@ typedef struct CNCDDRAWCONFIG
 
     char hud_scale[16];
     int hud_min_width;
+    int hud_size;
+    int hud_filter;
     char hud_region[8][64];
+    char hud_overlay[8][192];
+    BOOL hud_debug;
+    char hud_cursor[128];
 
     /* Compatibility settings */
 

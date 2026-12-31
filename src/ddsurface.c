@@ -16,6 +16,62 @@
 #include "versionhelpers.h"
 #include "ddpalette.h"
 #include "palette.h"
+#include "hud.h"
+
+/* HUD blit capture: report colour-keyed sprite blits into the full-size 8-bit game surface */
+static BOOL dds_hud_capture(IDirectDrawSurfaceImpl* dst, const RECT* dst_rc, IDirectDrawSurfaceImpl* src, const RECT* src_rc, DWORD key_low, DWORD key_high)
+{
+    if (!src || !dst || !g_ddraw.width || !hud_overlay_count())
+        return FALSE;
+
+    if (dst->bpp != 8 || src->bpp != 8 || !src->surface ||
+        dst->width != g_ddraw.width || dst->height != g_ddraw.height ||
+        (src->width == g_ddraw.width && src->height == g_ddraw.height))
+    {
+        return FALSE;
+    }
+
+    RECT s = src_rc ? *src_rc : (RECT){ 0, 0, (LONG)src->width, (LONG)src->height };
+    RECT d = dst_rc ? *dst_rc : (RECT){ 0, 0, (LONG)dst->width, (LONG)dst->height };
+
+    /* no stretching, source inside its surface */
+    if (s.right - s.left != d.right - d.left || s.bottom - s.top != d.bottom - d.top ||
+        s.left < 0 || s.top < 0 || s.right > (LONG)src->width || s.bottom > (LONG)src->height)
+    {
+        return FALSE;
+    }
+
+    return hud_capture_blt(&d, (const unsigned char*)src->surface, (int)src->pitch, &s, key_low, key_high);
+}
+
+/* debug: log copies between full-size surfaces with an offset (eg. map scrolling) */
+static void dds_hud_log_blt(const char* fn, IDirectDrawSurfaceImpl* dst, const RECT* dst_rc, IDirectDrawSurfaceImpl* src, const RECT* src_rc, DWORD flags)
+{
+    static LONG count;
+
+    if (!g_config.hud_debug || !src || !g_ddraw.width)
+        return;
+
+    if (src->width != g_ddraw.width && dst->width != g_ddraw.width)
+        return;
+
+    RECT s = src_rc ? *src_rc : (RECT){ 0, 0, (LONG)src->width, (LONG)src->height };
+    RECT d = dst_rc ? *dst_rc : (RECT){ 0, 0, (LONG)dst->width, (LONG)dst->height };
+
+    /* sprite blits into the lower part of a full-size surface, and anything into the primary */
+    if (!(dst == g_ddraw.primary || (src->width != g_ddraw.width && d.top > (LONG)g_ddraw.height - 600)))
+        return;
+
+    if (InterlockedIncrement(&count) > 400)
+        return;
+
+    hud_log(
+        "%s dst=%p(%lux%lu%s) (%ld,%ld)-(%ld,%ld) <- src=%p(%lux%lu%s) (%ld,%ld)-(%ld,%ld) flags=%08lx",
+        fn, (void*)dst, (unsigned long)dst->width, (unsigned long)dst->height, dst == g_ddraw.primary ? ",primary" : "",
+        d.left, d.top, d.right, d.bottom,
+        (void*)src, (unsigned long)src->width, (unsigned long)src->height, src == g_ddraw.primary ? ",primary" : "",
+        s.left, s.top, s.right, s.bottom, (unsigned long)flags);
+}
 
 
 LONG g_dds_gdi_handles;
@@ -50,6 +106,44 @@ HRESULT dds_Blt(
     DWORD dwFlags,
     LPDDBLTFX lpDDBltFx)
 {
+    dds_hud_log_blt("Blt", This, lpDestRect, lpDDSrcSurface, lpSrcRect, dwFlags);
+
+    if (lpDDSrcSurface && (dwFlags & (DDBLT_KEYSRC | DDBLT_KEYSRCOVERRIDE)))
+    {
+        DDCOLORKEY key = (dwFlags & DDBLT_KEYSRCOVERRIDE) && lpDDBltFx ? lpDDBltFx->ddckSrcColorkey : lpDDSrcSurface->color_key;
+        /* text sprites fully inside a "blit" overlay are only drawn enlarged by the HUD */
+        if (dds_hud_capture(This, lpDestRect, lpDDSrcSurface, lpSrcRect, key.dwColorSpaceLowValue, max(key.dwColorSpaceHighValue, key.dwColorSpaceLowValue)))
+            return DD_OK;
+    }
+
+    if (This == g_ddraw.primary && lpDDSrcSurface && lpDDSrcSurface->width == This->width && lpDDSrcSurface->height == This->height)
+        hud_capture_present((const unsigned char*)lpDDSrcSurface->surface, (int)lpDDSrcSurface->pitch);
+
+    if (g_config.hud_debug && This == g_ddraw.primary)
+    {
+        static DWORD last_tick;
+        static int full, partial, fill;
+        RECT d = lpDestRect ? *lpDestRect : (RECT){ 0, 0, (LONG)This->width, (LONG)This->height };
+
+        if (!lpDDSrcSurface)
+            fill++;
+        else if (lpDDSrcSurface->width == This->width && lpDDSrcSurface->height == This->height && d.right - d.left == (LONG)This->width)
+            full++;
+        else
+            partial++;
+
+        DWORD now = timeGetTime();
+
+        if (now - last_tick > 1000)
+        {
+            hud_log("primary updates/s: full=%d partial=%d fill=%d last=(%ld,%ld)-(%ld,%ld) src=%lux%lu flags=%08lx",
+                full, partial, fill, d.left, d.top, d.right, d.bottom,
+                lpDDSrcSurface ? (unsigned long)lpDDSrcSurface->width : 0UL, lpDDSrcSurface ? (unsigned long)lpDDSrcSurface->height : 0UL, (unsigned long)dwFlags);
+            full = partial = fill = 0;
+            last_tick = now;
+        }
+    }
+
     if (lpDDSrcSurface &&
         lpDDSrcSurface->bpp != 8 &&
         lpDDSrcSurface->bpp != 16 &&
@@ -476,6 +570,13 @@ HRESULT dds_BltFast(
     DWORD dwFlags)
 {
     dbg_dump_dds_blt_fast_flags(dwFlags);
+
+    if (lpDDSrcSurface)
+    {
+        RECT bf_src = lpSrcRect ? *lpSrcRect : (RECT){ 0, 0, (LONG)lpDDSrcSurface->width, (LONG)lpDDSrcSurface->height };
+        RECT bf_dst = { (LONG)dwX, (LONG)dwY, (LONG)dwX + (bf_src.right - bf_src.left), (LONG)dwY + (bf_src.bottom - bf_src.top) };
+        dds_hud_log_blt("BltFast", This, &bf_dst, lpDDSrcSurface, &bf_src, dwFlags);
+    }
 
     IDirectDrawSurfaceImpl* src_surface = lpDDSrcSurface;
 

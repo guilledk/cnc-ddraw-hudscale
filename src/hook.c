@@ -4,6 +4,7 @@
 #include "dd.h"
 #include "winapi_hooks.h"
 #include "hook.h"
+#include "hud.h"
 #include "debug.h"
 #include "dllmain.h"
 #include "config.h"
@@ -43,6 +44,9 @@ SHOWWINDOWPROC real_ShowWindow = ShowWindow;
 GETTOPWINDOWPROC real_GetTopWindow = GetTopWindow;
 GETFOREGROUNDWINDOWPROC real_GetForegroundWindow = GetForegroundWindow;
 STRETCHBLTPROC real_StretchBlt = StretchBlt;
+TEXTOUTAPROC real_TextOutA = TextOutA;
+DRAWTEXTAPROC real_DrawTextA = DrawTextA;
+DRAWTEXTEXAPROC real_DrawTextExA = DrawTextExA;
 BITBLTPROC real_BitBlt = BitBlt;
 SETDIBITSTODEVICEPROC real_SetDIBitsToDevice = SetDIBitsToDevice;
 STRETCHDIBITSPROC real_StretchDIBits = StretchDIBits;
@@ -123,6 +127,8 @@ HOOKLIST g_hook_hooklist[] =
             { "GetAsyncKeyState", (PROC)fake_GetAsyncKeyState, (PROC*)&real_GetAsyncKeyState, 0 },
             { "SetForegroundWindow", (PROC)fake_SetForegroundWindow, (PROC*)&real_SetForegroundWindow, 0 },
             { "SetWindowsHookExA", (PROC)fake_SetWindowsHookExA, (PROC*)&real_SetWindowsHookExA, 0 },
+            { "DrawTextA", (PROC)fake_DrawTextA, (PROC*)&real_DrawTextA, HOOK_LOCAL_ONLY },
+            { "DrawTextExA", (PROC)fake_DrawTextExA, (PROC*)&real_DrawTextExA, HOOK_LOCAL_ONLY },
 
 #if (_WIN32_WINNT >= _WIN32_WINNT_WIN2K)
             { "SetWindowLongW", (PROC)fake_SetWindowLongW, (PROC*)&real_SetWindowLongW, 0 },
@@ -182,6 +188,7 @@ HOOKLIST g_hook_hooklist[] =
             { "SelectPalette", (PROC)fake_SelectPalette, (PROC*)&real_SelectPalette, 0 },
             { "RealizePalette", (PROC)fake_RealizePalette, (PROC*)&real_RealizePalette, 0 },
             { "CreateFontIndirectA", (PROC)fake_CreateFontIndirectA, (PROC*)&real_CreateFontIndirectA, 0 },
+            { "TextOutA", (PROC)fake_TextOutA, (PROC*)&real_TextOutA, HOOK_LOCAL_ONLY },
             { "", NULL, NULL, 0 }
         }
     },
@@ -524,6 +531,54 @@ BOOL hook_got_ddraw_import(HMODULE mod, BOOL check_imported_dlls)
     return FALSE;
 }
 
+/*
+ * TRUE if both module paths live in the same directory. Compares the directories
+ * by file identity, so it also works when Wine reports the same folder through
+ * different drives (eg. Proton's S:\steamapps\... vs Z:\home\...\steamapps\...).
+ */
+static BOOL hook_same_dir(const char* path_a, const char* path_b)
+{
+    char dir_a[MAX_PATH] = { 0 };
+    char dir_b[MAX_PATH] = { 0 };
+    char drive[_MAX_DRIVE] = { 0 };
+    char dir[_MAX_DIR] = { 0 };
+
+    _splitpath(path_a, drive, dir, NULL, NULL);
+    _snprintf(dir_a, sizeof(dir_a) - 1, "%s%s", drive, dir);
+
+    _splitpath(path_b, drive, dir, NULL, NULL);
+    _snprintf(dir_b, sizeof(dir_b) - 1, "%s%s", drive, dir);
+
+    if (_stricmp(dir_a, dir_b) == 0)
+        return TRUE;
+
+    BOOL same = FALSE;
+
+    HANDLE ha = CreateFileA(dir_a, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    HANDLE hb = CreateFileA(dir_b, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+
+    if (ha != INVALID_HANDLE_VALUE && hb != INVALID_HANDLE_VALUE)
+    {
+        BY_HANDLE_FILE_INFORMATION ia, ib;
+
+        if (GetFileInformationByHandle(ha, &ia) && GetFileInformationByHandle(hb, &ib))
+        {
+            same =
+                ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber &&
+                ia.nFileIndexHigh == ib.nFileIndexHigh &&
+                ia.nFileIndexLow == ib.nFileIndexLow;
+        }
+    }
+
+    if (ha != INVALID_HANDLE_VALUE)
+        CloseHandle(ha);
+
+    if (hb != INVALID_HANDLE_VALUE)
+        CloseHandle(hb);
+
+    return same;
+}
+
 void hook_create(HOOKLIST* hooks, BOOL initial_hook)
 {
 #ifdef _MSC_VER
@@ -583,7 +638,13 @@ void hook_create(HOOKLIST* hooks, BOOL initial_hook)
                         _strcmpi(mod_filename, "Shw32") == 0)
                         continue;
 
-                    BOOL is_local = _strnicmp(game_dir, mod_dir, strlen(game_dir)) == 0;
+                    BOOL is_local =
+                        hmod == GetModuleHandleA(NULL) ||
+                        _strnicmp(game_dir, mod_dir, strlen(game_dir)) == 0 ||
+                        hook_same_dir(game_exe_path, mod_path);
+
+                    if (initial_hook)
+                        hud_log("hook_create: module %s game_dir=%s mod_dir=%s local=%d", mod_path, game_dir, mod_dir, is_local);
                     BOOL wine_hook = IsWine() && _strcmpi(mod_filename, "mciavi32") == 0;
 
                     if (is_local ||
@@ -650,7 +711,10 @@ void hook_revert(HOOKLIST* hooks)
                 {
                     _splitpath(mod_path, NULL, mod_dir, mod_filename, NULL);
 
-                    BOOL is_local = _strnicmp(game_dir, mod_dir, strlen(game_dir)) == 0;
+                    BOOL is_local =
+                        hmod == GetModuleHandleA(NULL) ||
+                        _strnicmp(game_dir, mod_dir, strlen(game_dir)) == 0 ||
+                        hook_same_dir(game_exe_path, mod_path);
                     BOOL wine_hook = IsWine() && _strcmpi(mod_filename, "mciavi32") == 0;
 
                     if (is_local ||
@@ -710,12 +774,20 @@ void hook_init()
 
         hook_create((HOOKLIST*)&g_hook_hooklist, !g_hook_active);
 
+        if (g_config.hud_debug)
+        {
+            DWORD* slot = hook_find_main_iat_slot("user32.dll", "GetCursorPos");
+            hud_log("hook_init: hook=%d initial=%d iat GetCursorPos slot=%08lx fake=%08lx", g_config.hook, !g_hook_active, slot ? (unsigned long)*slot : 0UL, (unsigned long)fake_GetCursorPos);
+        }
+
         g_hook_active = TRUE;
     }
 }
 
 void hook_exit()
 {
+    hud_log("hook_exit: active=%d tid=%lu", g_hook_active, GetCurrentThreadId());
+
     if (g_hook_active)
     {
         g_hook_active = FALSE;
@@ -733,5 +805,85 @@ void hook_exit()
 #endif
 
         hook_patch_iat(GetModuleHandle("AcGenral"), TRUE, "user32.dll", "SetWindowsHookExA", (PROC)fake_SetWindowsHookExA);
+    }
+}
+
+/* Find the IAT slot of an import of the main executable (by name, not ordinal). */
+DWORD* hook_find_main_iat_slot(const char* module_name, const char* function_name)
+{
+    HMODULE hmod = GetModuleHandleA(NULL);
+
+    __try
+    {
+        PIMAGE_DOS_HEADER dos_header = (PIMAGE_DOS_HEADER)hmod;
+        PIMAGE_NT_HEADERS nt_headers = (PIMAGE_NT_HEADERS)((DWORD)hmod + (DWORD)dos_header->e_lfanew);
+        DWORD import_desc_rva = nt_headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+
+        if (dos_header->e_magic != IMAGE_DOS_SIGNATURE || nt_headers->Signature != IMAGE_NT_SIGNATURE || !import_desc_rva)
+            return NULL;
+
+        for (PIMAGE_IMPORT_DESCRIPTOR d = (PIMAGE_IMPORT_DESCRIPTOR)((DWORD)hmod + import_desc_rva); d->FirstThunk; d++)
+        {
+            if (!d->OriginalFirstThunk || !d->Name || _stricmp((char*)((DWORD)hmod + d->Name), module_name) != 0)
+                continue;
+
+            PIMAGE_THUNK_DATA ft = (void*)((DWORD)hmod + d->FirstThunk);
+            PIMAGE_THUNK_DATA oft = (void*)((DWORD)hmod + d->OriginalFirstThunk);
+
+            for (; ft->u1.Function; ft++, oft++)
+            {
+                if (!oft->u1.AddressOfData || (oft->u1.Ordinal & IMAGE_ORDINAL_FLAG))
+                    continue;
+
+                PIMAGE_IMPORT_BY_NAME import = (void*)((DWORD)hmod + oft->u1.AddressOfData);
+
+                if (strcmp((const char*)import->Name, function_name) == 0)
+                    return (DWORD*)&ft->u1.Function;
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+
+    return NULL;
+}
+
+/*
+ * Safety net for HUD scaling, which relies on the mouse hooks of the game's own
+ * executable: if its GetCursorPos/PeekMessageA/GetMessageA imports no longer
+ * point at our hooks (seen intermittently with SWGB: Expanding Fronts under
+ * Proton), log it and patch the import tables again.
+ */
+void hook_verify_main_iat()
+{
+    static const struct { const char* name; PROC fake; } checks[] =
+    {
+        { "GetCursorPos", (PROC)fake_GetCursorPos },
+        { "PeekMessageA", (PROC)fake_PeekMessageA },
+        { "GetMessageA", (PROC)fake_GetMessageA },
+    };
+
+    if (g_config.hud_debug)
+    {
+        static LONG calls;
+
+        if (InterlockedIncrement(&calls) % 5 == 1)
+            hud_log("hook_verify: check #%ld active=%d hook=%d", calls, g_hook_active, g_config.hook);
+    }
+
+    if (!g_hook_active || !(g_config.hook == 3 || g_config.hook == 4))
+        return;
+
+    for (int i = 0; i < (int)(sizeof(checks) / sizeof(checks[0])); i++)
+    {
+        DWORD* slot = hook_find_main_iat_slot("user32.dll", checks[i].name);
+
+        if (slot && *slot != (DWORD)checks[i].fake)
+        {
+            hud_log("hook_verify: %s import is %08lx, not hooked (%08lx), re-hooking", checks[i].name, (unsigned long)*slot, (unsigned long)checks[i].fake);
+            hook_create((HOOKLIST*)&g_hook_hooklist, FALSE);
+            return;
+        }
     }
 }

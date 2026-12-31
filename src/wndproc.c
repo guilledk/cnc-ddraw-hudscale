@@ -931,6 +931,14 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
             return 0;
         }
 
+        /* Already converted to game coordinates by the GetMessage/PeekMessage hook */
+        if (g_config.hook_peekmessage && hud_was_converted(uMsg, lParam, GetMessageTime()))
+        {
+            InterlockedExchange((LONG*)&g_ddraw.cursor.x, GET_X_LPARAM(lParam));
+            InterlockedExchange((LONG*)&g_ddraw.cursor.y, GET_Y_LPARAM(lParam));
+            break;
+        }
+
         if (uMsg == WM_MOUSEWHEEL)
         {
             POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
@@ -963,6 +971,25 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 
         if (!(g_config.adjmouse && g_config.vhack && !g_config.devmode))
             hud_display_to_game(&x, &y);
+
+        if (g_config.hud_debug && uMsg == WM_MOUSEMOVE)
+        {
+            static int last_x = -1, last_y = -1;
+
+            if (abs(x - last_x) + abs(y - last_y) > 150)
+            {
+                hud_log(
+                    "WM_MOUSEMOVE client=(%d,%d) -> game=(%d,%d) prev_game=(%d,%d) size=%dx%d adjust=%d,%d vp=%d,%d %dx%d unscale=%.4f,%.4f locked=%d",
+                    GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), x, y, last_x, last_y, g_ddraw.width, g_ddraw.height,
+                    g_ddraw.mouse.x_adjust, g_ddraw.mouse.y_adjust,
+                    g_ddraw.render.viewport.x, g_ddraw.render.viewport.y,
+                    g_ddraw.render.viewport.width, g_ddraw.render.viewport.height,
+                    g_ddraw.mouse.unscale_x, g_ddraw.mouse.unscale_y, g_mouse_locked);
+            }
+
+            last_x = x;
+            last_y = y;
+        }
 
         InterlockedExchange((LONG*)&g_ddraw.cursor.x, x);
         InterlockedExchange((LONG*)&g_ddraw.cursor.y, y);
