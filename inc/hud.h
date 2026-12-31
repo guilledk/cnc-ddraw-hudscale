@@ -67,6 +67,15 @@
  *     2 px further inside
  *     radius: size of rounded corners in pixels, left out of the enlarged copy (default 0)
  *
+ * Page: a full-screen page showing a strip as wide as the screen (eg. a technology
+ * tree), with a row of buttons at the bottom right of the screen. While it is open the
+ * strip and the buttons are enlarged to fill the screen instead of the regions and
+ * overlays. The strip is then wider than the screen: the view follows the mouse sideways.
+ *
+ *   hud_page=RRGGBB,footer
+ *     colour of the solid lines along the top and bottom of the strip, and the height
+ *     of the button row in pixels
+ *
  * Coordinates are game pixels:
  *   left/top    : negative values count from the right/bottom edge (width + v)
  *   right/bottom: zero or negative values count from the right/bottom edge (width + v)
@@ -133,13 +142,19 @@ int hud_active();
 float hud_scale();
 
 /*
- * Look for an open dialog in the full-size 8-bit game image. Called by the renderer
+ * Look for an open page or dialog in the full-size 8-bit game image. Called by the renderer
  * for the frame it is about to draw.
  */
 void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal);
 
 /* The dialog found by the last hud_dialog_update. Returns FALSE if none is open. */
 int hud_dialog(HUDDIALOG* out);
+
+/*
+ * The open page as two parts that fill the screen, the strip and the button row.
+ * Returns FALSE if none is open.
+ */
+int hud_page(HUDREGION parts[2], float* scale);
 
 /*
  * Text inputs of a dialog are real edit controls on top of the game window: move them

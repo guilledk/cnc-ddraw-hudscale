@@ -94,6 +94,8 @@ void cfg_load()
         GET_STRING(key, "", g_config.hud_dialog[i], sizeof(g_config.hud_dialog[i]));
     }
 
+    GET_STRING("hud_page", "", g_config.hud_page, sizeof(g_config.hud_page));
+
     hud_load_config();
 
     /* Compatibility settings */

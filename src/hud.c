@@ -62,6 +62,8 @@ static struct
     HUDCURSOR cursor;
     int dialog_cfg_count;
     HUDDIALOGCFG dialog_cfg[HUD_MAX_DIALOGS];
+    unsigned int page_color; /* 0x00RRGGBB */
+    int page_footer;        /* 0 = no page configured */
 
     /* computed for the current resolution */
     volatile LONG width;
@@ -76,6 +78,10 @@ static struct
 static void hud_cap_resize();
 static void hud_dialog_set(const RECT* rc, int radius);
 static int hud_dialog_contains(const RECT* rc);
+static void hud_page_close();
+static int hud_page_is_open();
+static int hud_page_on_surface(const unsigned char* bits, int pitch);
+static volatile LONG g_mouse_display_x;
 
 static int hud_parse_anchor(const char* s)
 {
@@ -285,6 +291,13 @@ void hud_load_config()
         }
     }
 
+    if (g_config.hud_page[0] &&
+        (sscanf(g_config.hud_page, " %x , %d", &g_hud.page_color, &g_hud.page_footer) != 2 || g_hud.page_footer <= 0))
+    {
+        TRACE("hud: ignoring invalid hud_page=%s\n", g_config.hud_page);
+        g_hud.page_footer = 0;
+    }
+
     if (g_config.hud_cursor[0])
     {
         char colors[128] = { 0 };
@@ -369,6 +382,7 @@ int hud_update(int width, int height)
     /* Disable mapping while the layout is being rewritten */
     InterlockedExchange(&g_hud.active, FALSE);
     hud_dialog_set(NULL, 0);
+    hud_page_close();
 
     int region_count = 0;
     int overlay_count = 0;
@@ -453,7 +467,7 @@ int hud_update(int width, int height)
 
     InterlockedExchange(&g_hud.width, width);
     InterlockedExchange(&g_hud.height, height);
-    InterlockedExchange(&g_hud.active, enabled && (region_count > 0 || overlay_count > 0 || g_hud.dialog_cfg_count > 0));
+    InterlockedExchange(&g_hud.active, enabled && (region_count > 0 || overlay_count > 0 || g_hud.dialog_cfg_count > 0 || g_hud.page_footer > 0));
 
     hud_log(
         "layout %dx%d scale=%.2f enabled=%d regions=%d overlays=%d",
@@ -575,6 +589,20 @@ void hud_display_to_game(int* x, int* y)
     float px = *x + 0.5f;
     float py = *y + 0.5f;
     HUDDIALOG dlg;
+    HUDREGION page[2];
+    float page_scale;
+
+    if (InterlockedExchange(&g_mouse_display_x, *x) != *x && hud_page_is_open())
+        ReleaseSemaphore(g_ddraw.render.sem, 1, NULL); /* the game may be paused: redraw for the new view */
+
+    if (hud_page(page, &page_scale))
+    {
+        const HUDREGION* r = &page[py >= page[1].dst_t];
+
+        *x = max(r->src_l, min(r->src_r - 1, r->src_l + (int)floorf((px - r->dst_l) / page_scale)));
+        *y = max(r->src_t, min(r->src_b - 1, r->src_t + (int)floorf((py - r->dst_t) / page_scale)));
+        return;
+    }
 
     /* An open dialog covers everything else */
     if (hud_dialog(&dlg) && hud_in_dst(&dlg.rect, px, py))
@@ -626,6 +654,18 @@ void hud_game_to_display(int* x, int* y)
 
     int w = InterlockedExchangeAdd(&g_hud.width, 0);
     int h = InterlockedExchangeAdd(&g_hud.height, 0);
+
+    HUDREGION page[2];
+    float page_scale;
+
+    if (hud_page(page, &page_scale))
+    {
+        const HUDREGION* r = &page[*y >= page[1].src_t];
+
+        *x = max(0, min(w - 1, (int)floorf(r->dst_l + (*x + 0.5f - r->src_l) * page_scale)));
+        *y = max(0, min(h - 1, (int)floorf(r->dst_t + (*y + 0.5f - r->src_t) * page_scale)));
+        return;
+    }
 
     HUDDIALOG dlg;
     int have_dlg = hud_dialog(&dlg);
@@ -891,8 +931,8 @@ int hud_capture_blt(
 {
     int consumed = FALSE;
 
-    /* sprites of a dialog that sits inside an overlay belong to the dialog */
-    if (!hud_active() || hud_dialog_contains(dst))
+    /* sprites of a page or dialog that sit inside an overlay belong to the page or dialog */
+    if (!hud_active() || hud_page_is_open() || hud_dialog_contains(dst))
         return FALSE;
 
     hud_cap_lock();
@@ -1081,6 +1121,9 @@ void hud_capture_text(HDC hdc, const RECT* rc)
     if (ds.dsBm.bmBitsPixel != 8 || w != (int)g_ddraw.width || h < (int)g_ddraw.height)
         return;
 
+    if (hud_page_on_surface(ds.dsBm.bmBits, ds.dsBm.bmWidthBytes))
+        return;
+
     hud_cap_lock();
 
     for (int i = 0; i < g_hud.overlay_count; i++)
@@ -1189,7 +1232,7 @@ void* hud_text_save(HDC hdc, const RECT* rc)
     int pitch = 0;
     unsigned char* bits = inside ? hud_game_dc_bits(hdc, &pitch) : NULL;
 
-    if (!bits || rc->right <= rc->left || rc->bottom <= rc->top)
+    if (!bits || rc->right <= rc->left || rc->bottom <= rc->top || hud_page_on_surface(bits, pitch))
         return NULL;
 
     int w = rc->right - rc->left;
@@ -1253,6 +1296,13 @@ typedef struct HUDCORNERS
 
 static HUDDIALOG g_dialog;
 static int g_dialog_open;
+
+/* Mark the palette indices that have the given colour. */
+static void hud_scan_colors(unsigned char* lut, const RGBQUAD* pal, unsigned int color)
+{
+    for (int i = 0; i < 256; i++)
+        lut[i] = (((unsigned int)pal[i].rgbRed << 16) | ((unsigned int)pal[i].rgbGreen << 8) | pal[i].rgbBlue) == color;
+}
 
 static int hud_scan_is(const HUDSCAN* s, const unsigned char* lut, int x, int y)
 {
@@ -1458,6 +1508,159 @@ static void hud_scan_borders(const HUDSCAN* s, RECT* best)
     }
 }
 
+/* ---- full-screen page ---- */
+
+static struct
+{
+    int open;
+    float scale;
+    HUDREGION strip;        /* src_l/src_r without panning */
+    HUDREGION footer;
+} g_page;
+
+/* Mouse position on screen (game pixels), the view of the page follows it */
+static volatile LONG g_mouse_display_x;
+
+/* TRUE if row y is one solid line from edge to edge, except where the cursor covers it. */
+static int hud_scan_full_row(const HUDSCAN* s, int y)
+{
+    const unsigned char* row = s->bits + (size_t)y * s->pitch;
+    int misses = 0;
+
+    for (int x = 0; x < s->w && misses <= HUD_DLG_GAP; x++)
+        misses += !s->c1[row[x]];
+
+    return misses <= HUD_DLG_GAP;
+}
+
+/* Find the first and last row of the strip. Returns FALSE if there is none. */
+static int hud_scan_strip(const HUDSCAN* s, int* first, int* last)
+{
+    int t = 0, b = s->h - 1;
+
+    while (t < s->h && !hud_scan_full_row(s, t))
+        t++;
+
+    while (b > t && !hud_scan_full_row(s, b))
+        b--;
+
+    *first = t;
+    *last = b;
+
+    return b + 1 - t >= s->h / 4 && b < s->h - g_hud.page_footer;
+}
+
+/*
+ * TRUE if the page is open or being drawn: the game draws the labels of a new page before
+ * the renderer gets to see it, they must not be mistaken for text of an overlay.
+ */
+static int hud_page_on_surface(const unsigned char* bits, int pitch)
+{
+    const IDirectDrawSurfaceImpl* primary = g_ddraw.primary;
+    int t, b;
+
+    if (!g_hud.page_footer)
+        return FALSE;
+
+    if (hud_page_is_open())
+        return TRUE;
+
+    if (!primary || !primary->palette)
+        return FALSE;
+
+    HUDSCAN s = { bits, pitch, (int)g_ddraw.width, (int)g_ddraw.height };
+    hud_scan_colors(s.c1, primary->palette->data_rgb, g_hud.page_color);
+
+    return hud_scan_strip(&s, &t, &b);
+}
+
+/* Find the strip of the page and lay out the enlarged page. Returns FALSE if it is not open. */
+static int hud_page_scan(const HUDSCAN* s)
+{
+    int t, b;
+    int footer = g_hud.page_footer;
+
+    if (!hud_scan_strip(s, &t, &b))
+    {
+        hud_page_close();
+        return FALSE;
+    }
+
+    float w = (float)s->w;
+    float h = (float)s->h;
+    float scale = min(g_hud.scale, h / (b + 1 - t + footer));
+
+    /* rows around the strip that fill the screen above the footer */
+    int rows = min(s->h - footer, (int)ceilf((h - footer * scale) / scale));
+    int top = max(0, min(s->h - footer - rows, (t + b + 1 - rows) / 2));
+    int cols = (int)ceilf(w / scale);
+
+    hud_cap_lock();
+
+    int changed = !g_page.open || g_page.scale != scale || g_page.strip.src_t != top;
+
+    g_page.scale = scale;
+    g_page.strip = (HUDREGION){ 0, top, cols, top + rows, 0.0f, 0.0f, cols * scale, rows * scale };
+    g_page.footer = (HUDREGION){ s->w - cols, s->h - footer, s->w, s->h, w - cols * scale, h - footer * scale, w, h };
+    g_page.open = TRUE;
+
+    hud_cap_unlock();
+
+    if (changed)
+        hud_log("page strip=%d-%d src rows=%d-%d scale=%.2f", t, b + 1, top, top + rows, scale);
+
+    return TRUE;
+}
+
+static void hud_page_close()
+{
+    hud_cap_lock();
+    int was_open = g_page.open;
+    g_page.open = FALSE;
+    hud_cap_unlock();
+
+    if (was_open)
+        hud_log("page closed");
+}
+
+int hud_page(HUDREGION parts[2], float* scale)
+{
+    if (!g_hud.page_footer || !hud_active())
+        return FALSE;
+
+    hud_cap_lock();
+
+    int open = g_page.open;
+    parts[0] = g_page.strip;
+    parts[1] = g_page.footer;
+    *scale = g_page.scale;
+
+    hud_cap_unlock();
+
+    if (open)
+    {
+        /* all of the strip is within reach: left end with the mouse at the left edge, right end at the right */
+        int w = InterlockedExchangeAdd(&g_hud.width, 0);
+        int hidden = w - parts[0].src_r;
+        int pan = (int)((float)InterlockedExchangeAdd(&g_mouse_display_x, 0) * hidden / max(1, w - 1) + 0.5f);
+
+        pan = max(0, min(hidden, pan));
+
+        parts[0].src_l += pan;
+        parts[0].src_r += pan;
+    }
+
+    return open;
+}
+
+static int hud_page_is_open()
+{
+    HUDREGION parts[2];
+    float scale;
+
+    return hud_page(parts, &scale);
+}
+
 /* Lay out the enlarged copy of the dialog at rc, or forget the dialog if NULL. */
 static void hud_dialog_set(const RECT* rc, int radius)
 {
@@ -1515,7 +1718,7 @@ static void hud_dialog_set(const RECT* rc, int radius)
 
 void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
 {
-    if (!g_hud.dialog_cfg_count)
+    if (!g_hud.dialog_cfg_count && !g_hud.page_footer)
         return;
 
     RECT best = { 0 };
@@ -1524,19 +1727,21 @@ void hud_dialog_update(const unsigned char* bits, int pitch, const RGBQUAD* pal)
     if (hud_active() && bits && pal)
     {
         HUDSCAN s = { bits, pitch, (int)g_ddraw.width, (int)g_ddraw.height };
+        BOOL page = FALSE;
 
-        for (int i = 0; i < g_hud.dialog_cfg_count; i++)
+        if (g_hud.page_footer)
+        {
+            hud_scan_colors(s.c1, pal, g_hud.page_color);
+            page = hud_page_scan(&s);
+        }
+
+        for (int i = 0; !page && i < g_hud.dialog_cfg_count; i++)
         {
             const HUDDIALOGCFG* c = &g_hud.dialog_cfg[i];
             RECT prev = best;
 
-            for (int k = 0; k < 256; k++)
-            {
-                unsigned int rgb = ((unsigned int)pal[k].rgbRed << 16) | ((unsigned int)pal[k].rgbGreen << 8) | pal[k].rgbBlue;
-
-                s.c1[k] = rgb == c->color;
-                s.c2[k] = rgb == c->color2;
-            }
+            hud_scan_colors(s.c1, pal, c->color);
+            hud_scan_colors(s.c2, pal, c->color2);
 
             if (c->border)
                 hud_scan_borders(&s, &best);
@@ -1684,5 +1889,5 @@ static int hud_dialog_contains(const RECT* rc)
 
 int hud_configured()
 {
-    return g_hud.region_cfg_count > 0 || g_hud.overlay_cfg_count > 0 || g_hud.dialog_cfg_count > 0;
+    return g_hud.region_cfg_count > 0 || g_hud.overlay_cfg_count > 0 || g_hud.dialog_cfg_count > 0 || g_hud.page_footer > 0;
 }

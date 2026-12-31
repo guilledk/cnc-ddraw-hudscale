@@ -26,6 +26,9 @@ typedef struct D3D9RENDERER
     int hud_overlay_tex_w[8];
     int hud_overlay_tex_h[8];
     BOOL hud_overlay_visible[8];
+    BOOL hud_page_visible;
+    float hud_page_scale;
+    CUSTOMVERTEX hud_page_fan[2][4];
     BOOL hud_dialog_visible;
     float hud_dialog_scale;
     CUSTOMVERTEX hud_dialog_fan[12];

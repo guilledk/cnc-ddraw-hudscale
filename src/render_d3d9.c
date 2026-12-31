@@ -861,7 +861,7 @@ static void d3d9_hud_stack_filter(const HUDOVERLAY* o, const DWORD* lut, int w, 
     }
 }
 
-/* Find an open dialog. Must be called with g_ddraw.cs held. */
+/* Find an open page or dialog. Must be called with g_ddraw.cs held. */
 static void d3d9_update_hud_dialog()
 {
     HUDDIALOG d;
@@ -871,6 +871,27 @@ static void d3d9_update_hud_dialog()
         usable ? (const unsigned char*)g_ddraw.primary->surface : NULL,
         usable ? (int)g_ddraw.primary->pitch : 0,
         usable ? g_ddraw.primary->palette->data_rgb : NULL);
+
+    HUDREGION page[2];
+
+    g_d3d9.hud_page_visible = hud_page(page, &g_d3d9.hud_page_scale);
+
+    for (int i = 0; i < 2 && g_d3d9.hud_page_visible; i++)
+    {
+        const HUDREGION* r = &page[i];
+        CUSTOMVERTEX* v = g_d3d9.hud_page_fan[i];
+
+        d3d9_hud_quad(
+            v,
+            r->dst_l, r->dst_t, r->dst_r, r->dst_b,
+            (float)r->src_l / g_d3d9.tex_width, (float)r->src_t / g_d3d9.tex_height,
+            (float)r->src_r / g_d3d9.tex_width, (float)r->src_b / g_d3d9.tex_height);
+
+        /* triangle strip -> fan order */
+        CUSTOMVERTEX last = v[2];
+        v[2] = v[3];
+        v[3] = last;
+    }
 
     g_d3d9.hud_dialog_visible = hud_dialog(&d);
 
@@ -1286,10 +1307,20 @@ static void d3d9_draw_hud()
         (g_ddraw.render.viewport.width != (int)g_ddraw.width || g_ddraw.render.viewport.height != (int)g_ddraw.height ||
             g_ddraw.render.viewport.x || g_ddraw.render.viewport.y);
 
-    if ((!g_d3d9.hud_vertex_count && !g_d3d9.hud_dialog_visible) ||
+    if ((!g_d3d9.hud_vertex_count && !g_d3d9.hud_dialog_visible && !g_d3d9.hud_page_visible) ||
         unstretched_differs ||
         InterlockedExchangeAdd(&g_ddraw.upscale_hack_active, 0))
     {
+        return;
+    }
+
+    /* An open page replaces everything else */
+    if (g_d3d9.hud_page_visible)
+    {
+        for (int i = 0; i < 2; i++)
+            d3d9_draw_hud_surface(g_d3d9.hud_page_scale, 4, g_d3d9.hud_page_fan[i]);
+
+        IDirect3DDevice9_SetStreamSource(g_d3d9.device, 0, g_d3d9.vertex_buf, 0, sizeof(CUSTOMVERTEX));
         return;
     }
 
