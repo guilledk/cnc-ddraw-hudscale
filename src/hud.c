@@ -1112,103 +1112,66 @@ int hud_capture_read(int i, unsigned short* out, int w, int h)
     return ok;
 }
 
+/* The full-size 8-bit game surface behind a DC, or NULL. */
+static unsigned char* hud_game_dc_bits(HDC hdc, int* pitch)
+{
+    DIBSECTION ds;
+    HGDIOBJ bmp = hdc ? GetCurrentObject(hdc, OBJ_BITMAP) : NULL;
+
+    if (!bmp || GetObjectA(bmp, sizeof(ds), &ds) != sizeof(ds) || !ds.dsBm.bmBits)
+        return NULL;
+
+    /* cnc-ddraw surfaces: top-down 8-bit DIBs with guard lines below the visible area */
+    if (ds.dsBm.bmBitsPixel != 8 || ds.dsBm.bmWidth != (int)g_ddraw.width || ds.dsBm.bmHeight < (int)g_ddraw.height)
+        return NULL;
+
+    *pitch = ds.dsBm.bmWidthBytes;
+    return (unsigned char*)ds.dsBm.bmBits;
+}
+
 void hud_capture_text(HDC hdc, const RECT* rc)
 {
-    if (g_config.hud_debug && hdc && rc)
-    {
-        static LONG n;
-
-        if (rc->top < 700 && InterlockedIncrement(&n) <= 40)
-        {
-            DIBSECTION dbg;
-            HGDIOBJ b = GetCurrentObject(hdc, OBJ_BITMAP);
-            int got = b ? GetObjectA(b, sizeof(dbg), &dbg) : 0;
-
-            hud_log(
-                "text rc=(%ld,%ld)-(%ld,%ld) dc_bitmap: got=%d %ldx%ld bpp=%d bits=%p active=%d",
-                rc->left, rc->top, rc->right, rc->bottom, got,
-                got ? dbg.dsBm.bmWidth : 0L, got ? dbg.dsBm.bmHeight : 0L, got ? dbg.dsBm.bmBitsPixel : 0,
-                got ? dbg.dsBm.bmBits : NULL, hud_active());
-        }
-    }
-
-    if (!hdc || !rc || !hud_active() || hud_dialog_contains(rc))
+    if (!rc || !hud_active() || hud_dialog_contains(rc))
         return;
 
     GdiFlush();
 
-    /* only text drawn onto the full-size 8-bit game surface (a DIB section) */
-    DIBSECTION ds;
-    HGDIOBJ bmp = GetCurrentObject(hdc, OBJ_BITMAP);
+    int pitch;
+    const unsigned char* bits = hud_game_dc_bits(hdc, &pitch);
 
-    if (!bmp || GetObjectA(bmp, sizeof(ds), &ds) != sizeof(ds) || !ds.dsBm.bmBits)
-        return;
-
-    int w = ds.dsBm.bmWidth;
-    int h = ds.dsBm.bmHeight;
-    /* cnc-ddraw surfaces are top-down DIBs (Wine reports biHeight as positive here) */
-    BOOL bottom_up = FALSE;
-
-    /* cnc-ddraw allocates surfaces with extra guard lines below the visible area */
-    if (ds.dsBm.bmBitsPixel != 8 || w != (int)g_ddraw.width || h < (int)g_ddraw.height)
+    if (!bits)
         return;
 
     if (g_hud.form)
-        hud_label_add(ds.dsBm.bmBits, ds.dsBm.bmWidthBytes, rc);
-
-    if (hud_page_on_surface(ds.dsBm.bmBits, ds.dsBm.bmWidthBytes))
-        return;
-
-    hud_cap_lock();
+        hud_label_add(bits, pitch, rc);
 
     for (int i = 0; i < g_hud.overlay_count; i++)
     {
         const HUDOVERLAY* o = &g_hud.overlays[i];
 
-        if (!o->text || !g_cap[i].w)
+        int l = max(rc->left, o->rect.src_l);
+        int t = max(rc->top, o->rect.src_t);
+        int r = min(rc->right, o->rect.src_r);
+        int b = min(rc->bottom, o->rect.src_b);
+
+        if (!o->text || r <= l || b <= t || hud_page_on_surface(bits, pitch))
             continue;
 
-        int l = max(max(rc->left, 0), o->rect.src_l);
-        int t = max(max(rc->top, 0), o->rect.src_t);
-        int r = min(min(rc->right, w), o->rect.src_r);
-        int b = min(min(rc->bottom, (int)g_ddraw.height), o->rect.src_b);
+        hud_cap_lock();
 
-        for (int y = t; y < b; y++)
+        for (int y = t; g_cap[i].w && y < b; y++)
         {
-            int row = bottom_up ? h - 1 - y : y;
-            const unsigned char* s = (const unsigned char*)ds.dsBm.bmBits + (size_t)row * ds.dsBm.bmWidthBytes;
+            const unsigned char* s = bits + (size_t)y * pitch;
             unsigned short* d = g_cap[i].back + (size_t)(y - o->rect.src_t) * g_cap[i].w - o->rect.src_l;
 
             for (int x = l; x < r; x++)
                 d[x] = (unsigned short)(s[x] + 1);
-        }
 
-        if (r > l && b > t)
             g_cap[i].back_dirty = TRUE;
-
-        if (g_config.hud_debug)
-        {
-            static LONG m;
-
-            if (InterlockedIncrement(&m) <= 10)
-            {
-                int white = 0, total = 0;
-                const RGBQUAD* pal = g_ddraw.primary && g_ddraw.primary->palette ? g_ddraw.primary->palette->data_rgb : NULL;
-
-                for (int y = t; y < b; y++)
-                {
-                    const unsigned char* s = (const unsigned char*)ds.dsBm.bmBits + (size_t)(bottom_up ? h - 1 - y : y) * ds.dsBm.bmWidthBytes;
-
-                    for (int x = l; x < r; x++, total++)
-                        white += pal && pal[s[x]].rgbRed == 255 && pal[s[x]].rgbGreen == 255 && pal[s[x]].rgbBlue == 255;
-                }
-
-                hud_log("text capture overlay %d: copied %d px, %d white, rect (%d,%d)-(%d,%d) bottom_up=%d", i, total, white, l, t, r, b, bottom_up);
-            }
         }
-    }
 
-    hud_cap_unlock();
+        hud_cap_unlock();
+    }
 }
 
 int hud_smooth(float scale)
@@ -1228,23 +1191,6 @@ typedef struct HUDTEXTSAVE
     RECT rc;
     unsigned char data[1];
 } HUDTEXTSAVE;
-
-/* The full-size 8-bit game surface behind a DC, or NULL. */
-static unsigned char* hud_game_dc_bits(HDC hdc, int* pitch)
-{
-    DIBSECTION ds;
-    HGDIOBJ bmp = hdc ? GetCurrentObject(hdc, OBJ_BITMAP) : NULL;
-
-    if (!bmp || GetObjectA(bmp, sizeof(ds), &ds) != sizeof(ds) || !ds.dsBm.bmBits)
-        return NULL;
-
-    /* cnc-ddraw surfaces: top-down 8-bit DIBs with guard lines below the visible area */
-    if (ds.dsBm.bmBitsPixel != 8 || ds.dsBm.bmWidth != (int)g_ddraw.width || ds.dsBm.bmHeight < (int)g_ddraw.height)
-        return NULL;
-
-    *pitch = ds.dsBm.bmWidthBytes;
-    return (unsigned char*)ds.dsBm.bmBits;
-}
 
 void* hud_text_save(HDC hdc, const RECT* rc)
 {
