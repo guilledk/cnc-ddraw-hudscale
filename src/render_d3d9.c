@@ -1289,17 +1289,6 @@ static void d3d9_draw_hud_sprites(BOOL cursor)
 
 static void d3d9_draw_hud()
 {
-    if (g_config.hud_debug)
-    {
-        static int last = -1;
-        static LONG flips;
-
-        if (last != (int)g_ddraw.child_window_exists && InterlockedIncrement(&flips) <= 60)
-            hud_log("child_window_exists=%d", (int)g_ddraw.child_window_exists);
-
-        last = (int)g_ddraw.child_window_exists;
-    }
-
     /*
      * With child windows (eg. a chat edit box) fixchilds may draw the game unstretched;
      * the HUD quads assume the stretched viewport, so only skip when that differs.
